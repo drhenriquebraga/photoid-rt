@@ -1,11 +1,17 @@
 package com.radioterapia.ai.sync
 
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.content.Context
+import android.content.pm.ServiceInfo
+import android.os.Build
+import androidx.core.app.NotificationCompat
 import androidx.lifecycle.LiveData
 import androidx.work.BackoffPolicy
 import androidx.work.Constraints
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.ExistingWorkPolicy
+import androidx.work.ForegroundInfo
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
@@ -35,6 +41,14 @@ class SyncWorker(context: Context, params: WorkerParameters) : Worker(context, p
         // do sistema ainda chega. Sem esta linha, desligar não desligaria.
         if (!cfg.ativo) return Result.success()
 
+        // EM PRIMEIRO PLANO DURANTE A RODADA, com notificação. Em segundo
+        // plano, a gestão de bateria corta a rede do app no meio da varredura,
+        // e cada conexão seguinte falha com ENETUNREACH sem nada sair do
+        // tablet. Serviço em primeiro plano mantém a rede. Quando o Android não
+        // deixa o serviço começar (rodada iniciada em segundo plano, Android
+        // 12+, app sob otimização de bateria), a rodada segue como antes.
+        try { setForegroundAsync(getForegroundInfo()).get() } catch (_: Throwable) { }
+
         val resumos = try {
             // O sistema pode parar o trabalho antes do prazo (perda de rede,
             // restrição de bateria): a varredura confere isStopped a cada
@@ -53,7 +67,32 @@ class SyncWorker(context: Context, params: WorkerParameters) : Worker(context, p
         return if (resumos.any { it.houveFalha }) Result.retry() else Result.success()
     }
 
+    /** A notificação do serviço em primeiro plano, no idioma escolhido no app. */
+    override fun getForegroundInfo(): ForegroundInfo {
+        val ctx = com.radioterapia.ai.i18n.LocaleManager.applyLocale(applicationContext)
+        val gerente = ctx.getSystemService(NotificationManager::class.java)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            gerente.getNotificationChannel(CANAL) == null) {
+            gerente.createNotificationChannel(NotificationChannel(
+                CANAL, ctx.getString(com.radioterapia.ai.R.string.tr_sync),
+                NotificationManager.IMPORTANCE_LOW))
+        }
+        val notificacao = NotificationCompat.Builder(ctx, CANAL)
+            .setSmallIcon(com.radioterapia.ai.R.drawable.ic_sync)
+            .setContentTitle(ctx.getString(com.radioterapia.ai.R.string.tr_sync))
+            .setContentText(ctx.getString(com.radioterapia.ai.R.string.sync_running))
+            .setOngoing(true)
+            .setSilent(true)
+            .build()
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q)
+            ForegroundInfo(ID_NOTIFICACAO, notificacao, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+        else ForegroundInfo(ID_NOTIFICACAO, notificacao)
+    }
+
     companion object {
+        private const val CANAL = "photoid_sync"
+        private const val ID_NOTIFICACAO = 4207
+
         private const val PERIODICO = "photoid_sync_periodico"
         private const val IMEDIATO = "photoid_sync_imediato"
 

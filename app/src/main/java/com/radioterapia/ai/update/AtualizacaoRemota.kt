@@ -42,11 +42,11 @@ object AtualizacaoRemota {
      * release é caminho que uma release vai esquecer.
      */
     const val URL_VERSAO =
-        "https://github.com/radioterapia-ai/photoid-rt/releases/latest/download/version.json"
+        "https://github.com/drhenriquebraga/photoid-rt/releases/latest/download/version.json"
 
     /** Página da release, para quem preferir baixar à mão. */
     const val URL_RELEASES =
-        "https://github.com/radioterapia-ai/photoid-rt/releases/latest"
+        "https://github.com/drhenriquebraga/photoid-rt/releases/latest"
 
     private const val TIMEOUT_MS = 12_000
 

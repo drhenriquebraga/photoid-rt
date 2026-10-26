@@ -8,7 +8,7 @@ authors:
   - family-names: "Braga"
     given-names: "Henrique Faria"
     website: "https://radioterapia.ai"
-repository-code: "https://github.com/radioterapia-ai/photoid-rt"
+repository-code: "https://github.com/drhenriquebraga/photoid-rt"
 url: "https://radioterapia.ai"
 abstract: >-
   An Android application for photographic documentation of patient positioning

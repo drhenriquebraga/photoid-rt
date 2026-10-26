@@ -355,7 +355,7 @@ if ($txtGradle -notmatch 'minSdk\s+(\d+)') { Falhar 'minSdk nao encontrado no bu
 $minSdk = [int]$Matches[1]
 
 $formatoVersao = 2
-$urlApkRelease = 'https://github.com/radioterapia-ai/photoid-rt/releases/latest/download/PhotoID_RT_LATEST.apk'
+$urlApkRelease = 'https://github.com/drhenriquebraga/photoid-rt/releases/latest/download/PhotoID_RT_LATEST.apk'
 
 Gravar-Texto (Join-Path $pastaDestino 'version.json') @"
 {

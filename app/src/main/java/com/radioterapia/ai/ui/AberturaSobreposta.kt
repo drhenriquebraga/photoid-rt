@@ -16,8 +16,9 @@ import com.radioterapia.ai.ui.anim.Movimento
  * destino só começa a ser montada depois do desenho, e a assinatura fica parada
  * no último quadro enquanto ela monta — uma pausa depois do traço, que atrasa
  * a tela utilizável sem mostrar nada de novo. Sobreposta, a tela de destino
- * monta por baixo enquanto o traço se desenha: quando a assinatura sai, ela já
- * está pronta, e a abertura custa só o desenho.
+ * monta por baixo enquanto o traço se desenha e a marca fica completa por um
+ * segundo: quando a assinatura sai, ela já está pronta, e a abertura custa só
+ * o desenho e esse segundo.
  *
  * O GANCHO NA TELA DE DESTINO é uma linha no onCreate ([aplicar]) e não muda
  * nada dela: a camada é posta por cima do conteúdo e sai sozinha.

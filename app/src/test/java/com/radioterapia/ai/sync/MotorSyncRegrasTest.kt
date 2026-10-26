@@ -196,18 +196,17 @@ class MotorSyncRegrasTest {
     }
 
     @Test
-    fun `copia da configuracao vai na frente e o resto por data crescente`() {
+    fun `copia da configuracao vai na frente e o resto do mais novo ao mais antigo`() {
         val itens = listOf(
             "MARIA - 1/a.jpg" to 300L,
             "_CONFIG_PHOTOID_RT/CONFIG_X.zip" to 900L,
             "DATABASE/b.csv" to 100L,
             "MARIA - 1/b.jpg" to 200L,
         )
-        val ordem = itens.sortedWith(
-            compareBy<Pair<String, Long>>({ m.prioridade(it.first) }, { it.second }))
+        val ordem = itens.sortedWith(m.ordemDeEnvio<Pair<String, Long>>({ it.first }, { it.second }))
             .map { it.first }
-        assertEquals(listOf("_CONFIG_PHOTOID_RT/CONFIG_X.zip", "DATABASE/b.csv",
-            "MARIA - 1/b.jpg", "MARIA - 1/a.jpg"), ordem)
+        assertEquals(listOf("_CONFIG_PHOTOID_RT/CONFIG_X.zip", "MARIA - 1/a.jpg",
+            "MARIA - 1/b.jpg", "DATABASE/b.csv"), ordem)
     }
 
     // ---------- gatilho de finalização ----------

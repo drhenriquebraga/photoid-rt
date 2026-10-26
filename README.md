@@ -188,14 +188,14 @@ then wins over the device.
 ## Install
 
 Download the APK from the
-[Releases](https://github.com/radioterapia-ai/photoid-rt/releases) page and
+[Releases](https://github.com/drhenriquebraga/photoid-rt/releases) page and
 install it on the tablet. Android will ask you to allow installation from this
 source.
 
 Permanent link to the latest version:
 
 ```
-https://github.com/radioterapia-ai/photoid-rt/releases/latest/download/PhotoID_RT_LATEST.apk
+https://github.com/drhenriquebraga/photoid-rt/releases/latest/download/PhotoID_RT_LATEST.apk
 ```
 
 Every release publishes a `SHA256.txt`. Check it before installing:

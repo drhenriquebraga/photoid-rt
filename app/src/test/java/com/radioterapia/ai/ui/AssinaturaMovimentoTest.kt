@@ -13,12 +13,12 @@ class AssinaturaMovimentoTest {
     private val eps = 1e-4f
 
     @Test
-    fun `as tres trilhas terminam juntas aos 680 ms`() {
+    fun `o desenho termina com o traco, aos 1210 ms`() {
         assertEquals(AssinaturaMovimento.Trilha(0f, 320f), AssinaturaMovimento.PREFIXO)
         assertEquals(AssinaturaMovimento.Trilha(70f, 350f), AssinaturaMovimento.SUFIXO)
-        assertEquals(AssinaturaMovimento.Trilha(210f, 470f), AssinaturaMovimento.TRACO)
+        assertEquals(AssinaturaMovimento.Trilha(210f, 1000f, suave = true), AssinaturaMovimento.TRACO)
         val fim = AssinaturaMovimento.TRILHAS.maxOf { it.inicioMs + it.duracaoMs }
-        assertEquals(680f, fim, eps)
+        assertEquals(1210f, fim, eps)
         assertEquals(fim, AssinaturaMovimento.TOTAL_MS, eps)
     }
 
@@ -35,6 +35,12 @@ class AssinaturaMovimentoTest {
             assertTrue("curva nao decresce", v >= anterior)
             anterior = v
         }
+        // A curva do traco: lenta nas pontas, metade do curso na metade do tempo.
+        assertEquals(0f, AssinaturaMovimento.curvaSuave(0f), eps)
+        assertEquals(0.5f, AssinaturaMovimento.curvaSuave(0.5f), eps)
+        assertEquals(1f, AssinaturaMovimento.curvaSuave(1f), eps)
+        assertEquals(1f, AssinaturaMovimento.curvaSuave(1.5f), eps)
+        assertTrue(AssinaturaMovimento.curvaSuave(0.1f) < AssinaturaMovimento.curva(0.1f))
     }
 
     @Test
@@ -80,15 +86,15 @@ class AssinaturaMovimentoTest {
     }
 
     @Test
-    fun `a rota parte com tudo assentado, antes do fim nominal`() {
+    fun `a rota parte um segundo depois da marca completa`() {
         val partida = AssinaturaMovimento.PARTIDA_MS
-        assertTrue("antes do fim", partida < AssinaturaMovimento.TOTAL_MS)
+        assertEquals(AssinaturaMovimento.TOTAL_MS + 1000f, partida, eps)
         for (trilha in AssinaturaMovimento.TRILHAS) {
-            assertTrue(trilha.progresso(partida) >= AssinaturaMovimento.ASSENTADO - eps)
+            assertEquals(1f, trilha.progresso(AssinaturaMovimento.TOTAL_MS), eps)
         }
-        // O traco e a trilha que decide: um instante antes, ele ainda nao assentou.
-        assertTrue(AssinaturaMovimento.TRACO.progresso(partida - 1f) < AssinaturaMovimento.ASSENTADO)
-        assertEquals(484.4f, partida, 0.5f)
+        // Durante a permanencia nada muda: o quadro e o final.
+        assertEquals(AssinaturaMovimento.quadro(AssinaturaMovimento.TOTAL_MS),
+            AssinaturaMovimento.quadro(partida - 1f))
     }
 
     @Test

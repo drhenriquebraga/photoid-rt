@@ -19,7 +19,6 @@ import androidx.core.content.ContextCompat
 import com.radioterapia.ai.R
 import kotlin.math.max
 import kotlin.math.min
-import kotlin.math.pow
 import kotlin.math.roundToInt
 
 /**
@@ -84,14 +83,16 @@ class AssinaturaAberturaView(context: Context) : View(context) {
     private var aoAssentar: (() -> Unit)? = null
 
     /**
-     * Desenha a sequência uma vez e chama [aoAssentar] uma vez, quando ela
-     * assenta ([AssinaturaMovimento.PARTIDA_MS]) ou termina, o que vier antes.
+     * Desenha a sequência uma vez, segura a marca completa e chama
+     * [aoAssentar] uma vez, em [AssinaturaMovimento.PARTIDA_MS]. O relógio
+     * corre até lá; [tempoMs] para no fim do desenho, então a permanência não
+     * redesenha nada.
      */
     fun iniciar(aoAssentar: () -> Unit) {
         if (animador != null) return
         this.aoAssentar = aoAssentar
-        animador = ValueAnimator.ofFloat(0f, AssinaturaMovimento.TOTAL_MS).apply {
-            duration = AssinaturaMovimento.TOTAL_MS.toLong()
+        animador = ValueAnimator.ofFloat(0f, AssinaturaMovimento.PARTIDA_MS).apply {
+            duration = AssinaturaMovimento.PARTIDA_MS.toLong()
             // Linear de propósito: a curva de cada trilha é aplicada no quadro.
             interpolator = LinearInterpolator()
             addUpdateListener {
@@ -260,17 +261,25 @@ object AssinaturaMovimento {
     /** Respiro mínimo nas bordas quando o conjunto precisa encolher. */
     const val MARGEM_DP = 24f
 
-    /** Duração nominal do desenho. Não é espera mínima: ver [PARTIDA_MS]. */
-    const val TOTAL_MS = 680f
+    /** Duração do desenho: o fim da última trilha. Ver [PARTIDA_MS]. */
+    const val TOTAL_MS = 1210f
 
-    /** Uma trilha: começa em [inicioMs] e dura [duracaoMs]. */
-    data class Trilha(val inicioMs: Float, val duracaoMs: Float) {
-        fun progresso(tempoMs: Float): Float = curva((tempoMs - inicioMs) / duracaoMs)
+    /**
+     * Uma trilha: começa em [inicioMs] e dura [duracaoMs]. [suave] troca a
+     * curva de saída rápida ([curva]) pela de entrada e saída lentas
+     * ([curvaSuave]).
+     */
+    data class Trilha(val inicioMs: Float, val duracaoMs: Float, val suave: Boolean = false) {
+        fun progresso(tempoMs: Float): Float {
+            val t = (tempoMs - inicioMs) / duracaoMs
+            return if (suave) curvaSuave(t) else curva(t)
+        }
     }
 
     val PREFIXO = Trilha(0f, 320f)
     val SUFIXO = Trilha(70f, 350f)
-    val TRACO = Trilha(210f, 470f)
+    /** O traço com gradiente surge devagar, por inteiro em 1 s. */
+    val TRACO = Trilha(210f, 1000f, suave = true)
     val TRILHAS = listOf(PREFIXO, SUFIXO, TRACO)
 
     /** `f(t) = 1 − (1 − t)⁴`, com t limitado a [0, 1]. */
@@ -279,25 +288,19 @@ object AssinaturaMovimento {
         return 1f - resto * resto * resto * resto
     }
 
-    /**
-     * Fração do curso a partir da qual a diferença para o quadro final deixa de
-     * ser visível: 97 %. No traço de 400 dp, faltam 6 dp de cada lado.
-     */
-    const val ASSENTADO = 0.97f
+    /** `f(t) = (1 − cos πt) / 2`, com t limitado a [0, 1]. */
+    fun curvaSuave(t: Float): Float =
+        ((1.0 - kotlin.math.cos(Math.PI * t.coerceIn(0f, 1f))) / 2.0).toFloat()
+
+    /** Quanto a marca completa fica na tela depois do desenho. */
+    const val PERMANENCIA_MS = 1000f
 
     /**
-     * Quando a abertura sai de cena: o instante em que TODAS as trilhas
-     * passaram de [ASSENTADO].
-     *
-     * O resto da curva é a cauda onde nada muda a olho; mantê-la na tela seria
-     * segurar o técnico só para completar o desenho. Não é um temporizador:
-     * deriva da curva e das trilhas, e muda com elas.
+     * Quando a abertura sai de cena: o desenho inteiro e mais [PERMANENCIA_MS]
+     * com a marca completa. A tela de destino monta por baixo durante todo
+     * esse tempo.
      */
-    val PARTIDA_MS: Float = run {
-        // curva(t) >= A  <=>  (1 − t)⁴ <= 1 − A  <=>  t >= 1 − (1 − A)^(1/4)
-        val t = 1f - (1f - ASSENTADO).toDouble().pow(0.25).toFloat()
-        TRILHAS.maxOf { it.inicioMs + it.duracaoMs * t }
-    }
+    const val PARTIDA_MS = TOTAL_MS + PERMANENCIA_MS
 
     /** O estado de cada elemento num instante. */
     data class Quadro(

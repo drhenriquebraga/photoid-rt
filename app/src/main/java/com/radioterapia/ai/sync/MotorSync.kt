@@ -422,10 +422,11 @@ class MotorSync(private val context: Context) {
      * ORDEM ESTÁVEL importa mais do que parece: a varredura pode ser
      * interrompida pelo limite de tempo, e com ordem aleatória a rodada
      * seguinte começaria por outro lugar — o acervo antigo e o novo se
-     * alternariam, e o que chegou hoje demoraria dias para subir. Ordenado por
-     * data de modificação CRESCENTE, o mais antigo sai primeiro e a fila
-     * termina; o que acabou de ser fotografado entra pelos gatilhos, que rodam
-     * na hora.
+     * alternariam. Ordenado do MAIS NOVO para o mais antigo ([ordemDeEnvio]):
+     * a simulação que acabou de ser finalizada sai primeiro, mesmo com fila
+     * acumulada. Em ordem crescente, um acúmulo fazia cada rodada gastar o
+     * prazo no que era de dias atrás, e o paciente de hoje não chegava. O
+     * acúmulo também termina: cada rodada leva o mais novo que ainda falta.
      *
      * A CÓPIA DA CONFIGURAÇÃO VAI NA FRENTE de tudo ([prioridade]). São
      * kilobytes, e é o que se precisa para reinstalar um tablet; numa primeira
@@ -468,7 +469,7 @@ class MotorSync(private val context: Context) {
         val liberadas = liberadasAntes && arquivadasLiberadas()
         return achados
             .filter { entraNaLista(it.relativo, liberadas) }
-            .sortedWith(compareBy<Local>({ prioridade(it.relativo) }, { it.mtime }))
+            .sortedWith(ordemDeEnvio({ it.relativo }, { it.mtime }))
     }
 
     /**
@@ -747,5 +748,9 @@ class MotorSync(private val context: Context) {
         /** Ordem de envio: a cópia da configuração (0) antes do resto (1). */
         internal fun prioridade(relativo: String): Int =
             if (ehCopiaConfiguracao(relativo)) 0 else 1
+
+        /** A fila de envio: a cópia da configuração na frente, depois do mais novo ao mais antigo. */
+        internal fun <T> ordemDeEnvio(relativo: (T) -> String, mtime: (T) -> Long): Comparator<T> =
+            compareBy<T> { prioridade(relativo(it)) }.thenByDescending { mtime(it) }
     }
 }
