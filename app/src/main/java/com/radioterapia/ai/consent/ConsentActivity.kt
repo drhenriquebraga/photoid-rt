@@ -16,6 +16,7 @@ import android.widget.ScrollView
 import android.widget.Spinner
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
+import com.radioterapia.ai.BuildConfig
 import com.radioterapia.ai.HomeActivity
 import com.radioterapia.ai.R
 import com.radioterapia.ai.i18n.LocaleManager
@@ -87,8 +88,18 @@ class ConsentActivity : AppCompatActivity() {
          *     dominios dos destinos. Sem senha e sem dado de paciente, mas e
          *     categoria nova de dado saindo do aparelho, e nada novo sai sem
          *     alguem ter lido e concordado.
+         * 6 - a integração SMB3 pode receber a base institucional e cópias
+         *     recentes do Microfone RT na área privada do tablet.
          */
-        const val VERSAO_TERMOS = 5
+        const val VERSAO_TERMOS = 6
+        private fun versaoVigente(): Int = if (BuildConfig.CONSULTA_VOZ) 7 else VERSAO_TERMOS
+
+        internal fun textoDoFluxoPrincipal(context: Context, res: Int): String {
+            val texto = context.getString(res)
+            return if (BuildConfig.CONSULTA_VOZ) {
+                context.getString(R.string.consent_pilot_scope) + "\n\n" + texto
+            } else texto
+        }
 
         /**
          * O consentimento vigente cobre a versão ATUAL dos Termos?
@@ -103,7 +114,7 @@ class ConsentActivity : AppCompatActivity() {
         fun jaAceitou(ctx: Context): Boolean {
             val p = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             if (!p.getBoolean(KEY_ACCEPTED, false)) return false
-            return p.getInt(KEY_ACCEPTED_VERSION, 1) >= VERSAO_TERMOS
+            return p.getInt(KEY_ACCEPTED_VERSION, 1) >= versaoVigente()
         }
     }
 
@@ -305,12 +316,12 @@ class ConsentActivity : AppCompatActivity() {
         val btnTermos = Button(this).apply {
             text = getString(R.string.open_terms)
             setOnClickListener { mostrarDialogo(getString(R.string.terms_title),
-                                                 getString(R.string.terms_body)) }
+                textoDoFluxoPrincipal(this@ConsentActivity, R.string.terms_body)) }
         }
         val btnPriv = Button(this).apply {
             text = getString(R.string.open_privacy)
             setOnClickListener { mostrarDialogo(getString(R.string.privacy_title),
-                                                 getString(R.string.privacy_body)) }
+                textoDoFluxoPrincipal(this@ConsentActivity, R.string.privacy_body)) }
         }
         linhaBotoes.addView(btnTermos, LinearLayout.LayoutParams(0,
             LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(6) })
@@ -372,7 +383,7 @@ class ConsentActivity : AppCompatActivity() {
             // Guarda QUAL versão foi aceita. Sem isto não há como saber, num
             // aparelho já em uso, se o consentimento cobre o texto vigente —
             // e é essa informação que responde a uma auditoria.
-            .putInt(KEY_ACCEPTED_VERSION, VERSAO_TERMOS)
+            .putInt(KEY_ACCEPTED_VERSION, versaoVigente())
             .apply()
     }
 

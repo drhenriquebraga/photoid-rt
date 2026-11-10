@@ -119,10 +119,52 @@ class PatientCache(context: Context) {
         salvar()
     }
 
-    fun obterDadosPaciente(nome: String, prontuario: String = ""): DadosPaciente? {
-        val chave = resolverChave(nome, prontuario)
-        if (!dados.has(chave)) return null
-        val obj = dados.getJSONObject(chave)
+    fun obterDadosPaciente(nome: String, prontuario: String = ""): DadosPaciente? =
+        dadosDaChave(resolverChave(nome, prontuario))
+
+    /** Leitura exata do histórico para candidatar, sem escolher homônimo nem migrar chave. */
+    internal fun dadosCadastrados(): List<DadosPaciente> = chavesPacientes().mapNotNull(::dadosDaChave)
+
+    internal fun dadosDaIdentidade(nome: String, prontuario: String): DadosPaciente? {
+        if (prontuario.isBlank()) return null
+        val base = chavePadrao(nome)
+        val prontChave = prontuario.replace(Regex("[^A-Za-z0-9]"), "")
+        return sequenceOf("$base | $prontChave", base).mapNotNull(::dadosDaChave)
+            .firstOrNull { it.prontuario == prontuario }
+    }
+
+    /** O armazenamento histórico não distingue pontuação na chave. Nunca grava por cima da outra identidade. */
+    internal fun temConflitoNaChaveDeSimulacao(nome: String, prontuario: String): Boolean {
+        if (prontuario.isBlank()) return false
+        val base = chavePadrao(nome)
+        val codigo = Regex("[^A-Za-z0-9]")
+        val chave = prontuario.replace(codigo, "")
+        if (chave.isBlank()) return true
+        return sequenceOf("$base | $chave", base).mapNotNull(::dadosDaChave).any {
+            it.prontuario.isNotBlank() && it.prontuario != prontuario && it.prontuario.replace(codigo, "") == chave
+        }
+    }
+
+    /** Cadastro completo conferido na entrada. Uma chave já ocupada não é editada aqui. */
+    internal fun cadastrarSeAusente(nome: String, prontuario: String, nascimento: String, sexo: String) {
+        val base = chavePadrao(nome)
+        val prontChave = prontuario.replace(Regex("[^A-Za-z0-9]"), "")
+        if (base.isBlank() || prontChave.isBlank() || nascimento.isBlank() || sexo.isBlank()) return
+        val chave = "$base | $prontChave"
+        if (dados.has(chave)) return
+        val legado = dados.optJSONObject(base)
+        if (legado?.optString("prontuario") == prontuario) return
+        dados.put(chave, JSONObject().apply {
+            put("prontuario", prontuario)
+            put("nascimento", nascimento)
+            put("sexo", sexo)
+            put("simulacoes", 0)
+        })
+        salvar()
+    }
+
+    private fun dadosDaChave(chave: String): DadosPaciente? {
+        val obj = dados.optJSONObject(chave) ?: return null
         return DadosPaciente(
             nome = chave.substringBefore(" | "),
             prontuario = obj.optString("prontuario", ""),

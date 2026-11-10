@@ -142,6 +142,7 @@ class HistoricoActivity : com.radioterapia.ai.BaseActivity() {
     ): List<com.radioterapia.ai.pdf.PdfBuilder.ItemLote> {
         val cfg = com.radioterapia.ai.AppConfig(this)
         val fetcher = com.radioterapia.ai.treatment.TreatmentPhotoFetcher(this)
+        val protocolos = com.radioterapia.ai.protocolo.ProtocoloStore(this)
         val itens = mutableListOf<com.radioterapia.ai.pdf.PdfBuilder.ItemLote>()
         for (d in escolhidos) {
             try {
@@ -180,7 +181,14 @@ class HistoricoActivity : com.radioterapia.ai.BaseActivity() {
                     nomeClinica = cfg.nomeClinica,
                     sexo = d.sexo,
                     medicoAssistente = reg?.medico ?: d.medicoAssistente)
-                val timeOut = if (cfg.pdfIncluiTimeOut && reg != null)
+                // O lote antigo continua compacto. Uma abertura personalizada segue
+                // o protocolo gravado, inclusive quando a ficha começa nos anexos.
+                val protocolo = com.radioterapia.ai.util.TimeOutStore
+                    .lerProtocolo(pasta, sim.numeroSimulacao, reg)
+                    ?.let(protocolos::obter)
+                    ?.takeUnless { it.modeloInicial == com.radioterapia.ai.protocolo.ModeloFichaInicial.PADRAO }
+                val incluiTimeOut = cfg.pdfIncluiTimeOut || protocolo?.modeloInicial?.ajustavel == true
+                val timeOut = if (incluiTimeOut && reg != null)
                     com.radioterapia.ai.pdf.PdfBuilder.DadosTimeOut(
                         reg.medico, reg.sitio, reg.riscoQueda, reg.precaucaoContato,
                         sim.rosto?.arquivoLocal, reg.equipamento, reg.alergia,
@@ -192,7 +200,9 @@ class HistoricoActivity : com.radioterapia.ai.BaseActivity() {
                     etiquetaLarguraMm = cfg.pdfEtiquetaLarguraMm,
                     etiquetaAlturaMm = cfg.pdfEtiquetaAlturaMm,
                     observacoes = obs, timeOut = timeOut,
-                    margemImpressaoMm = cfg.pdfMargemMm))
+                    margemImpressaoMm = cfg.pdfMargemMm,
+                    rubricarioRetrato = cfg.rubricarioRetrato,
+                    protocoloId = protocolo?.id.orEmpty()))
             } catch (_: Exception) { /* paciente sem dados legíveis: pula */ }
         }
         return itens
@@ -434,8 +444,7 @@ class HistoricoActivity : com.radioterapia.ai.BaseActivity() {
         // Preserva a posição da rolagem (ex.: ao clicar "Tratar" em vários pacientes)
         val estadoRolagem = recycler.layoutManager?.onSaveInstanceState()
         patientCache = PatientCache(this)
-        val nomes = patientCache.listarPacientes()
-        var pacientes = nomes.mapNotNull { patientCache.obterDadosPaciente(it) }
+        var pacientes = patientCache.dadosCadastrados()
 
         // Filtro por DIA da simulação — pensado para o lote: dá para pegar todos
         // os pacientes de uma data e mandar imprimir de uma vez.

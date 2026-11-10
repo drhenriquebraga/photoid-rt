@@ -34,33 +34,100 @@
             android:textSize="15sp"
             android:autofillHints="" />
 
-        <!--
-            RUBRICARIO — a primeira pagina que este protocolo imprime, e por
-            isso a primeira configuracao depois do nome. Um tablet que atende
-            duas clinicas tem um protocolo por clinica, e e aqui que se diz qual
-            equipe assina a ficha de cada uma.
-        -->
         <TextView
+            android:id="@+id/txtProtInicioTitulo"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:text="@string/prot_rubricario"
+            android:layout_marginTop="16dp"
+            android:labelFor="@id/spProtInicio"
+            android:text="@string/prot_inicio_titulo"
             android:textColor="@color/text_primary"
-            android:textSize="13sp"
-            android:textStyle="bold"
-            android:layout_marginTop="16dp" />
+            android:textSize="14sp"
+            android:textStyle="bold" />
 
         <TextView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:text="@string/prot_rubricario_desc"
+            android:text="@string/prot_inicio_ajuda"
             android:textColor="@color/text_secondary"
             android:textSize="12sp" />
 
         <Spinner
-            android:id="@+id/spProtRubricario"
+            android:id="@+id/spProtInicio"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="4dp" />
+            android:layout_marginTop="4dp"
+            android:minHeight="48dp" />
+
+        <TextView
+            android:id="@+id/txtProtInicioDetalhes"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:textColor="@color/text_secondary"
+            android:textSize="12sp"
+            android:visibility="gone" />
+
+        <Button
+            android:id="@+id/btnProtCalibrarInicio"
+            android:layout_width="match_parent"
+            android:layout_height="48dp"
+            android:layout_marginTop="4dp"
+            android:text="@string/prot_inicio_calibrar"
+            android:textColor="@color/text_on_dark"
+            android:backgroundTint="@color/action_neutral"
+            android:visibility="gone" />
+
+        <LinearLayout
+            android:id="@+id/areaProtPdfInicial"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:visibility="gone">
+
+            <LinearLayout
+                android:id="@+id/listaProtPaginasIniciais"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical" />
+
+            <Button
+                android:id="@+id/btnProtAddPaginaInicial"
+                android:layout_width="match_parent"
+                android:layout_height="48dp"
+                android:layout_marginTop="4dp"
+                android:text="@string/prot_add_pagina"
+                android:textColor="@color/text_on_dark"
+                android:backgroundTint="@color/brand_primary_dark" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:id="@+id/areaProtRubricario"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:orientation="vertical">
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="@string/prot_rubricario"
+                android:textColor="@color/text_primary"
+                android:textSize="13sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="@string/prot_rubricario_desc"
+                android:textColor="@color/text_secondary"
+                android:textSize="12sp" />
+
+            <Spinner
+                android:id="@+id/spProtRubricario"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp" />
+        </LinearLayout>
 
         <TextView
             android:layout_width="match_parent"

@@ -60,6 +60,31 @@ class PerfilSyncTest {
     }
 
     @Test
+    fun `perfil antigo deixa a integracao com Microfone RT desligada`() {
+        val antigo = JSONObject().put("id", "abc123def456").put("nome", "SMB")
+        val perfil = PerfilSync.deJson(antigo)
+        assertFalse(perfil.paraJson().getBoolean("integracaoSpeech"))
+    }
+
+    @Test
+    fun `integracao com Microfone RT sobrevive a exportacao e reimportacao`() {
+        val json = perfil(1L, "erro qualquer").paraJson().put("integracaoSpeech", true)
+        val exportado = PerfilSync.deJson(json).semEstado().paraJson().toString()
+        assertTrue(PerfilSync.deJson(JSONObject(exportado)).paraJson().getBoolean("integracaoSpeech"))
+    }
+
+    @Test
+    fun `perfil importado so ativa a integracao no SMB3`() {
+        val json = perfil(0L, "").paraJson().put("integracaoSpeech", true)
+        assertTrue(PerfilSync.deJson(json).usaIntegracaoSpeech())
+        for ((tipo, protocolo) in listOf("SMB" to "SMB1", "SMB" to "SMB2", "WEBDAV" to "SMB3")) {
+            val importado = PerfilSync.deJson(json.put("tipo", tipo).put("protocolo", protocolo))
+            assertFalse(importado.integracaoSpeech)
+            assertFalse(importado.usaIntegracaoSpeech())
+        }
+    }
+
+    @Test
     fun `sem estado preserva a configuracao`() {
         val original = perfil(1_791_037_500_000L, "erro qualquer")
         val limpo = original.semEstado()

@@ -8,10 +8,13 @@ import android.graphics.RectF
 import android.graphics.pdf.PdfDocument
 import android.graphics.pdf.PdfRenderer
 import android.os.ParcelFileDescriptor
+import com.radioterapia.ai.R
 import java.io.File
+import java.io.IOException
+import kotlin.math.sqrt
 
 /**
- * Acrescenta as páginas do protocolo ao fim da ficha.
+ * Reproduz os PDFs próprios da abertura e dos anexos do protocolo.
  *
  * O PDF DO USUÁRIO NÃO É EDITADO. Ele é reproduzido página a página e o app
  * sobrepõe, por cima, no máximo três coisas: a etiqueta de identificação do
@@ -35,8 +38,8 @@ import java.io.File
  * posição da primeira página, que é o que um PDF salvo antes da posição por
  * página continua recebendo.
  *
- * O RODAPÉ sai em toda página, frente e verso, salvo onde o editor o desligou
- * (o impresso da clínica pode ter rodapé próprio no mesmo lugar). Sem ele, a
+ * O RODAPÉ sai em toda página, frente e verso. Nos anexos, o editor pode
+ * desligá-lo se o impresso da clínica já tiver rodapé. Sem ele, a
  * ordem das folhas soltas deixa de ser rastreável — e folha de ficha clínica
  * que perde a ordem é achado de auditoria.
  */
@@ -46,6 +49,7 @@ object ProtocoloRenderer {
     private const val DPI = 200f
     private const val PONTOS_POR_POLEGADA = 72f
     private const val MM_TO_PT = 72f / 25.4f
+    private const val MAX_PIXELS_INICIAL = 8_000_000.0
 
     /** Altura fixa do logotipo, igual à das demais páginas (PdfBuilder.LOGO_ALTURA). */
     private const val LOGO_ALTURA_PT = 40f
@@ -67,15 +71,52 @@ object ProtocoloRenderer {
         protocolo: ProtocoloStore.Protocolo,
         logo: Bitmap?,
         desenharEtiqueta: (Canvas, RectF) -> Unit,
+        rodape: (Canvas, Int, Int, Int) -> Unit,
+        exigirTodos: Boolean = false
+    ): Int = desenharSecao(
+        doc, context, protocolo, protocolo.paginas, logo, desenharEtiqueta, rodape,
+        inicial = false, exigirTodos = exigirTodos)
+
+    /** Se um impresso da abertura falhar, o chamador descarta a ficha em memória. */
+    @Throws(IOException::class)
+    fun desenharIniciais(
+        doc: PdfDocument,
+        context: Context,
+        protocolo: ProtocoloStore.Protocolo,
+        logo: Bitmap?,
+        desenharEtiqueta: (Canvas, RectF) -> Unit,
         rodape: (Canvas, Int, Int, Int) -> Unit
+    ): Int = desenharSecao(
+        doc, context, protocolo, protocolo.paginasIniciais, logo, desenharEtiqueta, rodape,
+        inicial = true, exigirTodos = true)
+
+    private fun desenharSecao(
+        doc: PdfDocument,
+        context: Context,
+        protocolo: ProtocoloStore.Protocolo,
+        paginas: List<ProtocoloStore.Pagina>,
+        logo: Bitmap?,
+        desenharEtiqueta: (Canvas, RectF) -> Unit,
+        rodape: (Canvas, Int, Int, Int) -> Unit,
+        inicial: Boolean,
+        exigirTodos: Boolean
     ): Int {
-        if (protocolo.paginas.isEmpty()) return 0
+        fun pdfInvalido(): Nothing = throw IOException(context.getString(R.string.pdf_open_error))
+        if (paginas.isEmpty()) {
+            if (exigirTodos) pdfInvalido()
+            return 0
+        }
         val store = ProtocoloStore(context)
         var desenhadas = 0
 
-        protocolo.paginas.forEach { pag ->
-            val arq = store.arquivoPagina(protocolo, pag) ?: return@forEach
+        paginas.forEach { pag ->
+            val arq = store.arquivoPagina(protocolo, pag)
+            if (arq == null) {
+                if (exigirTodos) pdfInvalido()
+                return@forEach
+            }
             val verso = store.arquivoVerso(protocolo, pag)
+            if (exigirTodos && pag.verso.isNotBlank() && verso == null) pdfInvalido()
 
             /*
                 PAREAMENTO DA FOLHA, quando há verso, do SEGUNDO impresso do
@@ -96,17 +137,24 @@ object ProtocoloRenderer {
                 a ligou na calibração do verso.
              */
             if (precisaFolhaEmBranco(doc.pages.size + 1, verso != null,
-                    inicioDaCauda = desenhadas == 0)) {
-                desenhadas += paginaEmBranco(doc, arq)
+                    inicioDaCauda = !inicial && !exigirTodos && desenhadas == 0)) {
+                val brancas = paginaEmBranco(doc, arq)
+                if (exigirTodos && brancas == 0) pdfInvalido()
+                desenhadas += brancas
             }
 
-            desenhadas += desenharArquivo(doc, arq, pag::posicaoDa, logo, desenharEtiqueta, rodape)
+            fun emitir(arquivo: File, posicao: (Int) -> ProtocoloStore.Posicao): Int =
+                try {
+                    desenharArquivo(doc, arquivo, posicao, logo, desenharEtiqueta, rodape, inicial, exigirTodos)
+                } catch (falha: IOException) {
+                    throw IOException(context.getString(R.string.pdf_open_error), falha)
+                }
+            desenhadas += emitir(arq, pag::posicaoDa)
 
             if (verso != null) {
                 // O verso só leva etiqueta e logotipo quando o serviço os ligou
                 // na calibração dele (ver ProtocoloStore.Pagina.verso).
-                desenhadas += desenharArquivo(
-                    doc, verso, pag::posicaoDoVerso, logo, desenharEtiqueta, rodape)
+                desenhadas += emitir(verso, pag::posicaoDoVerso)
             }
         }
         return desenhadas
@@ -172,7 +220,9 @@ object ProtocoloRenderer {
         posicaoDe: (Int) -> ProtocoloStore.Posicao,
         logo: Bitmap?,
         desenharEtiqueta: (Canvas, RectF) -> Unit,
-        rodape: (Canvas, Int, Int, Int) -> Unit
+        rodape: (Canvas, Int, Int, Int) -> Unit,
+        inicial: Boolean,
+        exigirTodos: Boolean
     ): Int {
         var pfd: ParcelFileDescriptor? = null
         var r: PdfRenderer? = null
@@ -180,54 +230,68 @@ object ProtocoloRenderer {
         try {
             pfd = ParcelFileDescriptor.open(arq, ParcelFileDescriptor.MODE_READ_ONLY)
             r = PdfRenderer(pfd)
+            if (exigirTodos && r.pageCount == 0) throw IOException("PDF sem páginas")
             for (i in 0 until r.pageCount) {
-                val page = r.openPage(i)
-                val wPt = page.width
-                val hPt = page.height
-                val esc = DPI / PONTOS_POR_POLEGADA
-                val bmp = try {
-                    Bitmap.createBitmap(
-                        (wPt * esc).toInt().coerceAtLeast(1),
-                        (hPt * esc).toInt().coerceAtLeast(1),
-                        Bitmap.Config.ARGB_8888)
-                } catch (_: Throwable) {
-                    // Sem memória nesta página: segue para a próxima em vez de
-                    // abortar a ficha inteira do paciente.
-                    page.close(); continue
+                var bitmap: Bitmap? = null
+                try {
+                    val page = r.openPage(i)
+                    val wPt = page.width
+                    val hPt = page.height
+                    val bmp = try {
+                        val esc = escalaRaster(wPt, hPt, exigirTodos)
+                        try {
+                            Bitmap.createBitmap(
+                                (wPt * esc).toInt().coerceAtLeast(1),
+                                (hPt * esc).toInt().coerceAtLeast(1),
+                                Bitmap.Config.ARGB_8888)
+                        } catch (e: Throwable) {
+                            if (exigirTodos) throw e
+                            continue
+                        }.also {
+                            bitmap = it
+                            it.eraseColor(Color.WHITE)
+                            page.render(it, null, null, PdfRenderer.Page.RENDER_MODE_FOR_PRINT)
+                        }
+                    } finally {
+                        page.close()
+                    }
+
+                    val numero = doc.pages.size + 1
+                    val nova = doc.startPage(PdfDocument.PageInfo.Builder(wPt, hPt, numero).create())
+                    try {
+                        val cv = nova.canvas
+                        cv.drawBitmap(bmp, null, RectF(0f, 0f, wPt.toFloat(), hPt.toFloat()), null)
+                        val pos = posicaoDe(i)
+                        if (pos.etqAtiva) sobreporEtiqueta(cv, pos, desenharEtiqueta)
+                        if (pos.logoAtivo && logo != null) desenharLogo(cv, pos, logo, wPt.toFloat())
+                        if (inicial) {
+                            rodape(cv, numero, wPt, hPt)
+                        } else if (pos.rodapeAtivo) {
+                            try { rodape(cv, numero, wPt, hPt) } catch (_: Exception) {}
+                        }
+                    } finally {
+                        doc.finishPage(nova)
+                    }
+                    n++
+                } finally {
+                    bitmap?.recycle()
                 }
-                // O bitmap nasce transparente e o que não for pintado sairia
-                // preto na folha. Fundo branco antes de renderizar.
-                bmp.eraseColor(Color.WHITE)
-                page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_PRINT)
-                page.close()
-
-                val info = PdfDocument.PageInfo.Builder(wPt, hPt, doc.pages.size + 1).create()
-                val nova = doc.startPage(info)
-                val cv = nova.canvas
-                cv.drawBitmap(bmp, null, RectF(0f, 0f, wPt.toFloat(), hPt.toFloat()), null)
-                bmp.recycle()
-
-                val pos = posicaoDe(i)
-                if (pos.etqAtiva) sobreporEtiqueta(cv, pos, desenharEtiqueta)
-                if (pos.logoAtivo && logo != null) desenharLogo(cv, pos, logo, wPt.toFloat())
-                // A página ainda não foi finalizada, e getPages() só conta as
-                // finalizadas: esta é a de número pages.size + 1.
-                if (pos.rodapeAtivo) {
-                    try { rodape(cv, doc.pages.size + 1, wPt, hPt) } catch (_: Exception) {}
-                }
-
-                doc.finishPage(nova)
-                n++
             }
-        } catch (_: Throwable) {
-            // PDF ilegível ou protegido: a página não entra, e a ficha do
-            // paciente sai assim mesmo. Perder a ficha inteira por causa de um
-            // anexo do serviço seria trocar um problema pequeno por um grande.
+        } catch (e: Exception) {
+            if (exigirTodos) throw IOException("Falha ao ler o PDF", e)
+        } catch (e: OutOfMemoryError) {
+            if (exigirTodos) throw IOException("Memória insuficiente para ler o PDF", e)
         } finally {
             try { r?.close() } catch (_: Exception) {}
             try { pfd?.close() } catch (_: Exception) {}
         }
         return n
+    }
+
+    private fun escalaRaster(wPt: Int, hPt: Int, inicial: Boolean): Float {
+        val escala = DPI / PONTOS_POR_POLEGADA
+        if (!inicial) return escala
+        return minOf(escala, sqrt(MAX_PIXELS_INICIAL / (wPt.toDouble() * hPt)).toFloat())
     }
 
     /**

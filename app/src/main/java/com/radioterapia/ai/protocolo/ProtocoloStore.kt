@@ -10,7 +10,7 @@ import java.io.FileOutputStream
 import java.io.IOException
 
 /**
- * Protocolos: as páginas finais que cada serviço acrescenta à ficha.
+ * Protocolos: a abertura da ficha e os anexos finais de cada serviço.
  *
  * O QUE É UM PROTOCOLO. Um conjunto de PDFs que o próprio serviço já usa —
  * termo de consentimento, orientações ao paciente, checklist interno — e que
@@ -287,8 +287,18 @@ class ProtocoloStore(private val context: Context) {
          */
         val rubricarioId: String =
             com.radioterapia.ai.rubricario.RubricarioStore.ID_PADRAO,
-        val paginas: List<Pagina> = emptyList()
-    )
+        val paginas: List<Pagina> = emptyList(),
+        val modeloInicial: ModeloFichaInicial = ModeloFichaInicial.PADRAO,
+        val paginasIniciais: List<Pagina> = emptyList(),
+        val ajustesIniciais: Map<String, Posicao> = emptyMap()
+    ) {
+        fun posicaoInicial(tipo: String): Posicao? =
+            ajustesIniciais[modeloInicial.chavePosicao(tipo)]
+
+        internal fun arquivosReferenciados(): List<String> =
+            ((paginas + paginasIniciais).flatMap { listOf(it.arquivo, it.verso) } +
+                miniatura).filter(::nomeSimples).distinct()
+    }
 
     companion object {
         const val ID_PADRAO = "padrao"
@@ -653,6 +663,26 @@ class ProtocoloStore(private val context: Context) {
                 put("paginas", JSONArray().apply {
                     p.paginas.forEach { put(paginaParaJson(it)) }
                 })
+                if (p.modeloInicial != ModeloFichaInicial.PADRAO) {
+                    put("modelo_inicial", p.modeloInicial.id)
+                }
+                if (p.paginasIniciais.isNotEmpty()) {
+                    put("paginas_iniciais", JSONArray().apply {
+                        p.paginasIniciais.forEach { put(paginaParaJson(it)) }
+                    })
+                }
+                val ajustes = p.ajustesIniciais.filter { (chave, posicao) ->
+                    ModeloFichaInicial.chavePosicaoValida(chave) && posicaoInicialValida(posicao)
+                }
+                if (ajustes.isNotEmpty()) {
+                    put("ajustes_iniciais", JSONObject().apply {
+                        ajustes.toSortedMap().forEach { (chave, posicao) ->
+                            put(chave, JSONObject().apply {
+                                escreverPosicao(this, posicao.copy(rodapeAtivo = true))
+                            })
+                        }
+                    })
+                }
             }
 
         /**
@@ -675,39 +705,6 @@ class ProtocoloStore(private val context: Context) {
             if (o == null) return null
             val id = o.optString("id")
             if (!idValido(id)) return null
-            val arrP = o.optJSONArray("paginas")
-            val paginas = if (arrP == null) emptyList() else
-                (0 until arrP.length()).mapNotNull { i ->
-                    val po = arrP.optJSONObject(i) ?: return@mapNotNull null
-                    val arq = po.optString("arquivo")
-                    val verso = po.optString("verso")
-                    if (!nomeSimples(arq) || (verso.isNotBlank() && !nomeSimples(verso))) null
-                    else {
-                        val base = lerPosicao(po, Posicao())
-                        // Calibração de verso sem PDF de verso não tem onde valer.
-                        val vpo = if (verso.isBlank()) null else po.optJSONObject("vp")
-                        // Chave ausente no verso cai em etiqueta e logotipo
-                        // desligados, que é o verso de sempre.
-                        val versoBase = vpo?.let {
-                            lerPosicao(it, Posicao(etqAtiva = false, logoAtivo = false))
-                        }
-                        val versoAjustes = if (vpo != null && versoBase != null)
-                            lerAjustes(vpo.optJSONArray("pp"), versoBase) else emptyList()
-                        Pagina(
-                            arquivo = arq,
-                            verso = verso,
-                            etqAtiva = base.etqAtiva,
-                            etqXmm = base.etqXmm, etqYmm = base.etqYmm,
-                            etqWmm = base.etqWmm, etqHmm = base.etqHmm,
-                            logoAtivo = base.logoAtivo,
-                            logoXmm = base.logoXmm, logoYmm = base.logoYmm,
-                            nome = po.optString("nome"),
-                            ajustes = lerAjustes(po.optJSONArray("pp"), base),
-                            rodapeAtivo = base.rodapeAtivo,
-                            versoBase = versoBase,
-                            versoAjustes = versoAjustes)
-                    }
-                }
             val miniatura = o.optString("miniatura")
             return Protocolo(
                 id = id,
@@ -717,8 +714,70 @@ class ProtocoloStore(private val context: Context) {
                 rubricarioId = o.optString("rubricario",
                     com.radioterapia.ai.rubricario.RubricarioStore.ID_PADRAO)
                     .ifBlank { com.radioterapia.ai.rubricario.RubricarioStore.ID_PADRAO },
-                paginas = paginas)
+                paginas = lerPaginas(o.optJSONArray("paginas")),
+                modeloInicial = ModeloFichaInicial.deId(o.optString("modelo_inicial")),
+                paginasIniciais = lerPaginas(o.optJSONArray("paginas_iniciais"))
+                    .filter(::paginaInicialValida),
+                ajustesIniciais = lerPosicoesIniciais(o.optJSONObject("ajustes_iniciais")))
         }
+
+        private fun lerPaginas(arr: JSONArray?): List<Pagina> {
+            if (arr == null) return emptyList()
+            return (0 until arr.length()).mapNotNull { i ->
+                val po = arr.optJSONObject(i) ?: return@mapNotNull null
+                val arq = po.optString("arquivo")
+                val verso = po.optString("verso")
+                if (!nomeSimples(arq) || (verso.isNotBlank() && !nomeSimples(verso))) null
+                else {
+                    val base = lerPosicao(po, Posicao())
+                    // Calibração de verso sem PDF de verso não tem onde valer.
+                    val vpo = if (verso.isBlank()) null else po.optJSONObject("vp")
+                    // Chave ausente no verso cai em etiqueta e logotipo
+                    // desligados, que é o verso de sempre.
+                    val versoBase = vpo?.let {
+                        lerPosicao(it, Posicao(etqAtiva = false, logoAtivo = false))
+                    }
+                    val versoAjustes = if (vpo != null && versoBase != null)
+                        lerAjustes(vpo.optJSONArray("pp"), versoBase) else emptyList()
+                    Pagina(
+                        arquivo = arq,
+                        verso = verso,
+                        etqAtiva = base.etqAtiva,
+                        etqXmm = base.etqXmm, etqYmm = base.etqYmm,
+                        etqWmm = base.etqWmm, etqHmm = base.etqHmm,
+                        logoAtivo = base.logoAtivo,
+                        logoXmm = base.logoXmm, logoYmm = base.logoYmm,
+                        nome = po.optString("nome"),
+                        ajustes = lerAjustes(po.optJSONArray("pp"), base),
+                        rodapeAtivo = base.rodapeAtivo,
+                        versoBase = versoBase,
+                        versoAjustes = versoAjustes)
+                }
+            }
+        }
+
+        private fun lerPosicoesIniciais(obj: JSONObject?): Map<String, Posicao> {
+            if (obj == null) return emptyMap()
+            return buildMap {
+                for (chave in obj.keys()) {
+                    if (!ModeloFichaInicial.chavePosicaoValida(chave)) continue
+                    val campos = obj.optJSONObject(chave) ?: continue
+                    val posicao = lerPosicao(campos, Posicao()).copy(rodapeAtivo = true)
+                    if (posicaoInicialValida(posicao)) put(chave, posicao)
+                }
+            }
+        }
+
+        private fun posicaoInicialValida(posicao: Posicao): Boolean =
+            listOf(posicao.etqXmm, posicao.etqYmm, posicao.logoXmm, posicao.logoYmm)
+                .all { it.isFinite() && it >= 0f } &&
+                posicao.etqWmm > 0f && posicao.etqWmm <= ETQ_MAX_W &&
+                posicao.etqHmm > 0f && posicao.etqHmm <= ETQ_MAX_H
+
+        private fun paginaInicialValida(pagina: Pagina): Boolean =
+            nomeSimples(pagina.arquivo) && pagina.arquivo.endsWith(".pdf", ignoreCase = true) &&
+                (pagina.verso.isBlank() ||
+                    (nomeSimples(pagina.verso) && pagina.verso.endsWith(".pdf", ignoreCase = true)))
 
         private fun lerAjustes(arr: JSONArray?, base: Posicao): List<AjustePagina> {
             if (arr == null) return emptyList()
@@ -804,10 +863,10 @@ class ProtocoloStore(private val context: Context) {
      * pasta, ao contrário de [pastaDe]: ler não deve deixar rastro em disco.
      */
     private fun arquivoLido(id: String, nome: String): File? =
-        if (idValido(id) && nomeSimples(nome)) File(File(dir, id), nome) else null
+        if (idValido(id)) resolverDentro(dir, id, nome) else null
 
     fun arquivoMiniatura(p: Protocolo): File? =
-        arquivoLido(p.id, p.miniatura)?.takeIf { it.exists() }
+        arquivoLido(p.id, p.miniatura)?.takeIf { it.isFile }
 
     /**
      * A miniatura, JÁ NA ORIENTAÇÃO CERTA.
@@ -853,11 +912,11 @@ class ProtocoloStore(private val context: Context) {
 
     /** PDF de uma página, se ainda existir em disco. */
     fun arquivoPagina(p: Protocolo, pag: Pagina): File? =
-        arquivoLido(p.id, pag.arquivo)?.takeIf { it.exists() && it.length() > 0 }
+        arquivoLido(p.id, pag.arquivo)?.takeIf { it.isFile && it.length() > 0 }
 
     /** O PDF do verso, se esta página tiver um. Verso vazio falha em [nomeSimples]. */
     fun arquivoVerso(p: Protocolo, pag: Pagina): File? =
-        arquivoLido(p.id, pag.verso)?.takeIf { it.exists() && it.length() > 0 }
+        arquivoLido(p.id, pag.verso)?.takeIf { it.isFile && it.length() > 0 }
 
     /**
      * Quantas páginas o protocolo acrescenta à ficha impressa (ver
@@ -881,8 +940,12 @@ class ProtocoloStore(private val context: Context) {
      */
     fun salvar(p: Protocolo): Boolean {
         if (!idValido(p.id)) return false
+        if (p.modeloInicial == ModeloFichaInicial.PDF_PROPRIO && p.paginasIniciais.isEmpty()) return false
+        if (p.modeloInicial == ModeloFichaInicial.NENHUM && p.paginas.isEmpty()) return false
+        if (p.paginasIniciais.any { !paginaInicialValida(it) }) return false
         return try {
             synchronized(TRAVA) {
+                if (!possuiPdfsIniciais(p)) return false
                 val atuais = listar().toMutableList()
                 val i = atuais.indexOfFirst { it.id == p.id }
                 if (i >= 0) atuais[i] = p else atuais.add(p)
@@ -902,19 +965,27 @@ class ProtocoloStore(private val context: Context) {
      * construir do zero zera o verso, o nome e os ajustes por página, que a
      * tela de calibração não mostra.
      */
-    fun atualizarPagina(idProtocolo: String, pagina: Pagina): Boolean = try {
-        synchronized(TRAVA) {
-            val todos = listar()
-            val i = todos.indexOfFirst { it.id == idProtocolo }
-            if (i < 0) false
-            else {
-                val lista = todos.toMutableList()
-                lista[i] = todos[i].copy(paginas = substituirPagina(todos[i].paginas, pagina))
-                gravar(lista)
+    fun atualizarPagina(
+        idProtocolo: String, pagina: Pagina, inicial: Boolean = false
+    ): Boolean {
+        return try {
+            synchronized(TRAVA) {
+                val todos = listar()
+                val i = todos.indexOfFirst { it.id == idProtocolo }
+                if (i < 0) return false
+                val atual = todos[i]
+                val atualizado = if (inicial) {
+                    if (!paginaInicialValida(pagina) ||
+                        atual.paginasIniciais.none { it.arquivo == pagina.arquivo }) return false
+                    atual.copy(paginasIniciais = substituirPagina(atual.paginasIniciais, pagina))
+                } else {
+                    atual.copy(paginas = substituirPagina(atual.paginas, pagina))
+                }
+                gravar(todos.toMutableList().also { it[i] = atualizado })
                 true
             }
-        }
-    } catch (_: Exception) { false }
+        } catch (_: Exception) { false }
+    }
 
     /**
      * Desloca um protocolo [delta] posições na lista, sempre abaixo do padrão
@@ -962,8 +1033,12 @@ class ProtocoloStore(private val context: Context) {
      * id que apontem para fora de `protocolos/<id>/` não apagam nada
      * ([apagarArquivo]).
      */
-    fun excluirArquivo(idProtocolo: String, nome: String): Boolean =
-        try { apagarArquivo(dir, idProtocolo, nome) } catch (_: Exception) { false }
+    fun excluirArquivo(idProtocolo: String, nome: String): Boolean = try {
+        synchronized(TRAVA) {
+            val referenciados = obter(idProtocolo)?.arquivosReferenciados().orEmpty()
+            nome !in referenciados && apagarArquivo(dir, idProtocolo, nome)
+        }
+    } catch (_: Exception) { false }
 
     fun novoId(): String = "p" + System.currentTimeMillis()
 
@@ -1003,20 +1078,17 @@ class ProtocoloStore(private val context: Context) {
             pastaNova = destino
             if (!destino.isDirectory) throw IOException("pasta do protocolo não criada")
 
-            val origem = File(dir, orig.id)
-            val referenciados = (orig.paginas.flatMap { listOf(it.arquivo, it.verso) } +
-                orig.miniatura).filter { nomeSimples(it) }.distinct()
-            referenciados.forEach { nome ->
-                val f = File(origem, nome)
-                if (f.isFile) f.copyTo(File(destino, nome), overwrite = true)
+            orig.arquivosReferenciados().forEach { nome ->
+                val f = arquivoLido(orig.id, nome)
+                if (f?.isFile == true) f.copyTo(File(destino, nome), overwrite = true)
             }
-
             synchronized(TRAVA) {
                 val todos = listar()
                 val copia = orig.copy(
                     id = novo,
                     padrao = false,
                     nome = nomeDuplicado(orig.nome, todos.map { it.nome }))
+                if (!possuiPdfsIniciais(copia)) throw IOException("PDF inicial não copiado")
                 val lista = todos.toMutableList()
                 val pos = todos.indexOfFirst { it.id == orig.id }
                 if (pos >= 0) lista.add(pos + 1, copia) else lista.add(copia)
@@ -1046,20 +1118,32 @@ class ProtocoloStore(private val context: Context) {
      * A ordem do array é a ordem da lista, e a importação acrescenta na ordem
      * do pacote: um tablet novo recebe os protocolos na mesma sequência.
      */
-    fun exportarJson(): JSONArray {
+    fun exportarJson(protocolos: List<Protocolo> = listar()): JSONArray {
         val arr = JSONArray()
         // Para dizer QUAL EQUIPE por nome, e não pelo id: id de bloco é carimbo
         // de tempo do tablet de origem, e a mesma "Clínica A" nasce com outro id
         // no destino. Guardar só o id faria o protocolo importado cair no bloco
         // padrão — a ficha sairia assinada pela equipe errada, em silêncio.
         val nomesBloco = com.radioterapia.ai.rubricario.RubricarioStore(context).listarBlocos().associate { it.id to it.nome }
-        listar().forEach { p ->
+        protocolos.forEach { p ->
             arr.put(protocoloParaJson(p, rubricarioNome =
                 if (p.rubricarioId == com.radioterapia.ai.rubricario.RubricarioStore.ID_PADRAO) ""
                 else nomesBloco[p.rubricarioId].orEmpty()))
         }
         return arr
     }
+
+    /** Somente os binários referenciados pela mesma lista que vai no pacote. */
+    internal fun arquivosParaPacote(p: Protocolo): List<File> =
+        p.arquivosReferenciados().sorted().mapNotNull { nome ->
+            arquivoLido(p.id, nome)?.takeIf { it.isFile }
+        }
+
+    private fun possuiPdfsIniciais(p: Protocolo): Boolean =
+        p.modeloInicial != ModeloFichaInicial.PDF_PROPRIO ||
+            (p.paginasIniciais.isNotEmpty() && p.paginasIniciais.all {
+                arquivoPagina(p, it) != null && (it.verso.isBlank() || arquivoVerso(p, it) != null)
+            })
 
     /**
      * Aplica uma lista vinda de outro tablet. Devolve quantos entraram.
@@ -1086,13 +1170,13 @@ class ProtocoloStore(private val context: Context) {
             // A equipe é reencontrada (ou recriada) PELO NOME. Nome vazio é o
             // padrão — inclusive em pacote antigo, que não tinha este campo e
             // vinha de um tablet sem blocos.
-            val p = deJson(o)?.let {
-                it.copy(rubricarioId = rub.garantirBloco(
-                    o?.optString("rubricario_nome").orEmpty().trim()))
-            } ?: continue
-            val existe = atuais.containsKey(p.id)
-            if (existe && !sobrescrever) continue
-            if (p.id == ID_PADRAO && !sobrescrever) continue
+            val lido = deJson(o) ?: continue
+            if (!sobrescrever && (lido.id in atuais || lido.id == ID_PADRAO)) continue
+            if (!possuiPdfsIniciais(lido)) continue
+            if (lido.modeloInicial == ModeloFichaInicial.PDF_PROPRIO &&
+                lido.paginasIniciais.size != o?.optJSONArray("paginas_iniciais")?.length()) continue
+            val p = lido.copy(rubricarioId = rub.garantirBloco(
+                o?.optString("rubricario_nome").orEmpty().trim()))
             if (salvar(p)) n++
         }
         return n

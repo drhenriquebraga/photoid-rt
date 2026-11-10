@@ -68,26 +68,7 @@ class SyncWorker(context: Context, params: WorkerParameters) : Worker(context, p
     }
 
     /** A notificação do serviço em primeiro plano, no idioma escolhido no app. */
-    override fun getForegroundInfo(): ForegroundInfo {
-        val ctx = com.radioterapia.ai.i18n.LocaleManager.applyLocale(applicationContext)
-        val gerente = ctx.getSystemService(NotificationManager::class.java)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
-            gerente.getNotificationChannel(CANAL) == null) {
-            gerente.createNotificationChannel(NotificationChannel(
-                CANAL, ctx.getString(com.radioterapia.ai.R.string.tr_sync),
-                NotificationManager.IMPORTANCE_LOW))
-        }
-        val notificacao = NotificationCompat.Builder(ctx, CANAL)
-            .setSmallIcon(com.radioterapia.ai.R.drawable.ic_sync)
-            .setContentTitle(ctx.getString(com.radioterapia.ai.R.string.tr_sync))
-            .setContentText(ctx.getString(com.radioterapia.ai.R.string.sync_running))
-            .setOngoing(true)
-            .setSilent(true)
-            .build()
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q)
-            ForegroundInfo(ID_NOTIFICACAO, notificacao, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
-        else ForegroundInfo(ID_NOTIFICACAO, notificacao)
-    }
+    override fun getForegroundInfo(): ForegroundInfo = notificacao(applicationContext, ID_NOTIFICACAO)
 
     companion object {
         private const val CANAL = "photoid_sync"
@@ -95,6 +76,27 @@ class SyncWorker(context: Context, params: WorkerParameters) : Worker(context, p
 
         private const val PERIODICO = "photoid_sync_periodico"
         private const val IMEDIATO = "photoid_sync_imediato"
+
+        internal fun notificacao(context: Context, id: Int): ForegroundInfo {
+            val ctx = com.radioterapia.ai.i18n.LocaleManager.applyLocale(context)
+            val gerente = ctx.getSystemService(NotificationManager::class.java)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                gerente.getNotificationChannel(CANAL) == null) {
+                gerente.createNotificationChannel(NotificationChannel(
+                    CANAL, ctx.getString(com.radioterapia.ai.R.string.tr_sync),
+                    NotificationManager.IMPORTANCE_LOW))
+            }
+            val notificacao = NotificationCompat.Builder(ctx, CANAL)
+                .setSmallIcon(com.radioterapia.ai.R.drawable.ic_sync)
+                .setContentTitle(ctx.getString(com.radioterapia.ai.R.string.tr_sync))
+                .setContentText(ctx.getString(com.radioterapia.ai.R.string.sync_running))
+                .setOngoing(true)
+                .setSilent(true)
+                .build()
+            return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q)
+                ForegroundInfo(id, notificacao, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+            else ForegroundInfo(id, notificacao)
+        }
 
         /**
          * Atraso do gatilho de finalização, em segundos.
@@ -130,6 +132,7 @@ class SyncWorker(context: Context, params: WorkerParameters) : Worker(context, p
         fun reprogramar(context: Context) {
             val cfg = SyncConfig(context)
             val wm = WorkManager.getInstance(context)
+            ReceberSmbWorker.reprogramar(cfg, wm)
             if (!cfg.ativo) {
                 wm.cancelUniqueWork(PERIODICO)
                 wm.cancelUniqueWork(IMEDIATO)

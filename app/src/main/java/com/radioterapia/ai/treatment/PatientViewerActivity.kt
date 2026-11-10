@@ -1,8 +1,12 @@
 package com.radioterapia.ai.treatment
 
 import android.app.AlertDialog
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.graphics.BitmapFactory
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.os.Bundle
 import android.view.View
 import android.widget.AdapterView
@@ -16,9 +20,15 @@ import android.widget.ProgressBar
 import android.widget.Spinner
 import android.widget.TextView
 import androidx.viewpager2.widget.ViewPager2
+import com.radioterapia.ai.BuildConfig
+import com.radioterapia.ai.MainActivity
 import com.radioterapia.ai.R
+import com.radioterapia.ai.voice.ConsultaVozDisponibilidade
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
@@ -39,12 +49,22 @@ import java.util.Locale
  */
 class PatientViewerActivity : com.radioterapia.ai.BaseActivity() {
 
-    override fun tituloPadrao(): String = getString(R.string.treatment)
+    override fun tituloPadrao(): String = getString(if (menuConfirmado) R.string.patient_actions else R.string.treatment)
 
     private lateinit var fetcher: TreatmentPhotoFetcher
 
     private lateinit var nomePaciente: String
     private lateinit var prontuario: String
+    private val menuConfirmado get() = intent.getBooleanExtra(MainActivity.EXTRA_PACIENTE_CONFIRMADO, false)
+    private val nascimentoConfirmado get() = intent.getStringExtra(EXTRA_NASCIMENTO).orEmpty()
+    private var leituraFotos: Job? = null
+    private var pingConsultaVoz: Job? = null
+    private var btnConsultaVoz: ImageButton? = null
+    private var resumoEmPrimeiroPlano = false
+    private val conectividadeVoz by lazy { getSystemService(ConnectivityManager::class.java) }
+    private var callbackRedeVoz: ConnectivityManager.NetworkCallback? = null
+    private var redeVoz: Network? = null
+    private var redeVozValidada = false
     private val patientCache by lazy { com.radioterapia.ai.patient.PatientCache(this) }
 
     private lateinit var txtNome: TextView
@@ -69,6 +89,13 @@ class PatientViewerActivity : com.radioterapia.ai.BaseActivity() {
     private lateinit var txtOrigem: TextView
     private lateinit var btnAbrirPdf: ImageButton
     private lateinit var txtViewerPaciente: TextView
+    private lateinit var painelSpeech: View
+    private lateinit var txtSpeechEstado: TextView
+    private lateinit var btnRegistrosSpeech: View
+    private lateinit var btnServidorSpeech: View
+    private lateinit var btnCopiarSpeech: View
+    private lateinit var dialogoSpeech: ConsultaSpeechDialog
+    private var estadoSpeech = ConsultaSpeech.Disponibilidade(false, emptyList())
 
     private var simulacoes: List<TreatmentPhotoFetcher.Simulacao> = emptyList()
     private var simulacaoAtual: TreatmentPhotoFetcher.Simulacao? = null
@@ -118,6 +145,18 @@ class PatientViewerActivity : com.radioterapia.ai.BaseActivity() {
         txtOrigem = findViewById(R.id.txtPvOrigem)
         btnAbrirPdf = findViewById(R.id.btnAbrirPdf)
         txtViewerPaciente = findViewById(R.id.txtViewerPaciente)
+        dialogoSpeech = ConsultaSpeechDialog(this)
+        painelSpeech = findViewById(R.id.layoutSpeechResumo)
+        txtSpeechEstado = findViewById(R.id.txtSpeechEstado)
+        btnRegistrosSpeech = findViewById<View>(R.id.btnRegistrosSpeech).apply {
+            setOnClickListener { dialogoSpeech.abrirLocais(estadoSpeech.locais) }
+        }
+        btnServidorSpeech = findViewById<View>(R.id.btnServidorSpeech).apply {
+            setOnClickListener { dialogoSpeech.abrir(nomePaciente, prontuario) }
+        }
+        btnCopiarSpeech = findViewById<View>(R.id.btnCopiarSpeech).apply {
+            setOnClickListener { dialogoSpeech.copiar(nomePaciente, prontuario, ::consultarEstadoSpeech) }
+        }
 
         txtNome.text = nomePaciente
         txtMeta.text = if (prontuario.isNotBlank())
@@ -126,11 +165,119 @@ class PatientViewerActivity : com.radioterapia.ai.BaseActivity() {
         txtViewerPaciente.text = montarIdentificacao()
 
         btnVoltarCarrossel.setOnClickListener { mostrarCarrossel() }
+        if (menuConfirmado) configurarMenuPaciente()
     }
 
     override fun onResume() {
         super.onResume()
+        resumoEmPrimeiroPlano = true
+        atualizarPingConsultaVoz()
         carregarFotos()
+        consultarEstadoSpeech()
+    }
+
+    override fun onPause() {
+        resumoEmPrimeiroPlano = false
+        atualizarPingConsultaVoz()
+        super.onPause()
+    }
+
+    override fun onStop() {
+        leituraFotos?.cancel()
+        dialogoSpeech.fechar()
+        super.onStop()
+    }
+
+    override fun onDestroy() {
+        dialogoSpeech.destruir()
+        super.onDestroy()
+    }
+
+    private fun consultarEstadoSpeech() {
+        if (nomePaciente.isBlank() || prontuario.isBlank()) return
+        dialogoSpeech.verificarDisponibilidade(nomePaciente, prontuario) {
+            estadoSpeech = it
+            atualizarPainelSpeech()
+        }
+    }
+
+    private fun atualizarPainelSpeech() {
+        val noResumo = blocoAtual == BLOCO_RESUMO || layoutVazio.visibility == View.VISIBLE
+        if (menuConfirmado) findViewById<View>(R.id.layoutAcoesMenuPaciente).visibility =
+            if (noResumo) View.VISIBLE else View.GONE
+        atualizarPingConsultaVoz()
+        val temCopia = estadoSpeech.locais.isNotEmpty()
+        val online = estadoSpeech.online
+        painelSpeech.visibility = if (noResumo && (temCopia || online)) View.VISIBLE else View.GONE
+        txtSpeechEstado.text = estadoSpeech.ultimaData?.let { getString(R.string.speech_local_latest, it) }
+            ?: getString(R.string.speech_local_empty)
+        btnRegistrosSpeech.visibility = if (temCopia) View.VISIBLE else View.GONE
+        btnServidorSpeech.visibility = if (online) View.VISIBLE else View.GONE
+        btnCopiarSpeech.visibility = if (online) View.VISIBLE else View.GONE
+    }
+
+    private fun atualizarPingConsultaVoz() {
+        val botao = btnConsultaVoz ?: return
+        val menu = findViewById<View>(R.id.layoutAcoesMenuPaciente)
+        if (!resumoEmPrimeiroPlano || menu.visibility != View.VISIBLE) {
+            pingConsultaVoz?.cancel()
+            pingConsultaVoz = null
+            val callback = callbackRedeVoz
+            callbackRedeVoz = null
+            if (callback != null) runCatching { conectividadeVoz?.unregisterNetworkCallback(callback) }
+            botao.isEnabled = false
+            return
+        }
+        if (callbackRedeVoz != null || pingConsultaVoz?.isActive == true) return
+        val conectividade = conectividadeVoz ?: return
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) = atualizarNaTela(disponivel = network)
+            override fun onLost(network: Network) = atualizarNaTela(perdida = network)
+            override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) = atualizarNaTela()
+
+            private fun atualizarNaTela(disponivel: Network? = null, perdida: Network? = null) {
+                runOnUiThread {
+                    if (callbackRedeVoz === this) atualizarEstadoRedeVoz(disponivel, perdida)
+                }
+            }
+        }
+        try {
+            conectividade.registerDefaultNetworkCallback(callback)
+            callbackRedeVoz = callback
+        } catch (_: RuntimeException) {
+            // Sem callback do sistema, a checagem periódica continua disponível.
+        }
+        atualizarEstadoRedeVoz(inicial = true)
+    }
+
+    private fun atualizarEstadoRedeVoz(disponivel: Network? = null, perdida: Network? = null,
+                                       inicial: Boolean = false) {
+        val botao = btnConsultaVoz ?: return
+        val conectividade = conectividadeVoz ?: return
+        val rede = (disponivel ?: conectividade.activeNetwork)?.takeUnless { it == perdida }
+        val validada = rede?.let {
+            conectividade.getNetworkCapabilities(it)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+        } == true
+        val mudou = rede != redeVoz || validada != redeVozValidada
+        if (!inicial && !mudou) return
+        redeVoz = rede
+        redeVozValidada = validada
+        if (!inicial) ConsultaVozDisponibilidade.invalidar()
+        pingConsultaVoz?.cancel()
+        pingConsultaVoz = null
+        botao.isEnabled = false
+        if (rede == null && callbackRedeVoz != null) return
+
+        val contexto = applicationContext
+        pingConsultaVoz = CoroutineScope(Dispatchers.Main.immediate).launch {
+            // onAvailable e onCapabilitiesChanged podem chegar juntos na troca de rede.
+            if (!inicial) delay(600L)
+            while (isActive) {
+                botao.isEnabled = ConsultaVozDisponibilidade.disponivelRecentemente(contexto)
+                botao.isEnabled = withContext(Dispatchers.IO) { ConsultaVozDisponibilidade.verificar(contexto) }
+                delay(60_000L)
+            }
+        }
     }
 
     // C6/M2: a Activity é recriada ao girar; sem isto o carrossel voltava
@@ -166,59 +313,127 @@ class PatientViewerActivity : com.radioterapia.ai.BaseActivity() {
 
     override fun onSupportNavigateUp(): Boolean { finish(); return true }
 
-    private fun carregarFotos() {
-        progresso.visibility = View.VISIBLE
-        layoutVazio.visibility = View.GONE
+    private fun configurarMenuPaciente() {
+        findViewById<TextView>(R.id.txtMenuPacienteNome).text = nomePaciente
+        val nascimento = nascimentoConfirmado.ifBlank { cadastroDestePaciente()?.nascimento.orEmpty() }
+        findViewById<TextView>(R.id.txtMenuPacienteIdentidade).text = buildList {
+            if (prontuario.isNotBlank()) add(getString(R.string.patient_record, prontuario))
+            if (nascimento.isNotBlank()) add(getString(R.string.patient_birth, nascimento))
+        }.joinToString(" · ")
+        findViewById<TextView>(R.id.txtPvVazio).setText(R.string.patient_no_simulation)
+        findViewById<View>(R.id.btnMenuIniciarSimulacao).setOnClickListener { resimularPaciente() }
+        if (BuildConfig.CONSULTA_VOZ && nomePaciente.isNotBlank() && prontuario.isNotBlank()) {
+            btnConsultaVoz = findViewById<ImageButton>(R.id.btnMenuNovaConsulta).apply {
+                visibility = View.VISIBLE
+                isEnabled = false
+                setOnClickListener {
+                    if (!ConsultaVozDisponibilidade.disponivelRecentemente(applicationContext)) {
+                        isEnabled = false
+                        atualizarEstadoRedeVoz(inicial = true)
+                        return@setOnClickListener
+                    }
+                    val destino = Intent().setClassName(this@PatientViewerActivity,
+                        "com.radioterapia.ai.voice.ConsultaVozActivity")
+                        .putExtra(EXTRA_NOME, nomePaciente).putExtra(EXTRA_PRONTUARIO, prontuario)
+                        .putExtra(EXTRA_NASCIMENTO, nascimento)
+                    try { startActivity(destino) } catch (_: ActivityNotFoundException) {
+                        Toast.makeText(this@PatientViewerActivity, R.string.error, Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+        }
+        val etiqueta = MainActivity.etiquetaDoCache(this,
+            intent.getStringExtra(MainActivity.EXTRA_ETIQUETA_CONFIRMADA).orEmpty())
+        if (etiqueta != null) {
+            val miniatura = findViewById<ImageView>(R.id.imgMenuEtiquetaConfirmada)
+            val amostra = BitmapFactory.Options().apply { inSampleSize = 8 }
+            val imagem = BitmapFactory.decodeFile(etiqueta.absolutePath, amostra)
+            if (imagem != null) {
+                miniatura.setImageBitmap(imagem)
+                miniatura.visibility = View.VISIBLE
+                miniatura.setOnClickListener {
+                    val fonte = MainActivity.etiquetaDoCache(this, etiqueta.absolutePath) ?: return@setOnClickListener
+                    val opcoes = BitmapFactory.Options().apply { inSampleSize = 3 }
+                    val ampliada = ImageView(this).apply {
+                        adjustViewBounds = true
+                        scaleType = ImageView.ScaleType.FIT_CENTER
+                        setImageBitmap(BitmapFactory.decodeFile(fonte.absolutePath, opcoes))
+                    }
+                    AlertDialog.Builder(this).setTitle(R.string.cat_label).setView(ampliada)
+                        .setPositiveButton(R.string.close, null).show()
+                }
+            }
+        }
+        atualizarPainelSpeech()
+    }
 
-        CoroutineScope(Dispatchers.Main).launch {
-            // Com o prontuário: a pasta de uma homônima de outro prontuário não
-            // entra no carrossel, nem as fotos, a ficha e os alertas dela.
-            simulacoes = withContext(Dispatchers.IO) {
-                fetcher.buscarSimulacoes(nomePaciente, prontuario)
+    private fun carregarFotos() {
+        leituraFotos?.cancel()
+        if (simulacoes.isEmpty()) progresso.visibility = View.VISIBLE
+        leituraFotos = CoroutineScope(Dispatchers.Main).launch {
+            val locais = if (menuConfirmado) withContext(Dispatchers.IO) {
+                fetcher.buscarSimulacoesLocais(nomePaciente, prontuario, identidadeConfirmada = true)
+            } else emptyList()
+            if (menuConfirmado) {
+                progresso.visibility = View.GONE
+                aplicarListaSimulacoes(locais)
+            }
+            val complemento = withContext(Dispatchers.IO) {
+                fetcher.buscarSimulacoes(nomePaciente, prontuario, identidadeConfirmada = menuConfirmado)
             }
             progresso.visibility = View.GONE
+            // O fetcher confirmado já une as fotos locais e remotas por simulação.
+            val todas = complemento.ifEmpty { locais }
+            if (!menuConfirmado || todas != locais) aplicarListaSimulacoes(todas)
+        }
+    }
 
-            if (simulacoes.isEmpty()) {
-                layoutVazio.visibility = View.VISIBLE
-                rowSimSelector.visibility = View.GONE
-                txtOrigem.visibility = View.GONE
-                btnAbrirPdf.isEnabled = false
-                return@launch
+    private fun aplicarListaSimulacoes(novas: List<TreatmentPhotoFetcher.Simulacao>) {
+        val anterior = simulacaoAtual
+        simulacoes = novas
+        layoutVazio.visibility = if (simulacoes.isEmpty()) View.VISIBLE else View.GONE
+        if (menuConfirmado) {
+            val visibilidade = if (simulacoes.isEmpty()) View.GONE else View.VISIBLE
+            findViewById<View>(R.id.layoutVisorPaciente).visibility = visibilidade
+            findViewById<View>(R.id.layoutMiniaturasPaciente).visibility = visibilidade
+        }
+        if (simulacoes.isEmpty()) {
+            simulacaoAtual = null
+            rowSimSelector.visibility = View.GONE
+            txtOrigem.visibility = View.GONE
+            btnAbrirPdf.isEnabled = false
+            atualizarPainelSpeech()
+            return
+        }
+        if (simulacoes.size > 1) {
+            rowSimSelector.visibility = View.VISIBLE
+            val variasPastas = simulacoes.map { it.nomePastaCompleto }.distinct().size > 1
+            val rotulos = simulacoes.map { sim ->
+                val data = SimpleDateFormat("dd/MM/yyyy", Locale.getDefault()).format(Date(sim.timestampPrincipal))
+                val rotulo = if (sim.numeroSimulacao == 1) getString(R.string.sim_original, data)
+                    else getString(R.string.sim_new, sim.numeroSimulacao - 1, data)
+                if (variasPastas) "$rotulo · ${sim.nomePastaCompleto}" else rotulo
             }
-
-            // Configura dropdown de simulações
-            if (simulacoes.size > 1) {
-                rowSimSelector.visibility = View.VISIBLE
-                // Sem prontuário, a busca devolve as simulações de todas as
-                // pastas que casam pelo nome — inclusive de uma homônima. Com
-                // mais de uma pasta na lista, o rótulo diz de qual pasta cada
-                // simulação vem: "Simulação original" repetido não deixaria
-                // escolher a certa.
-                val variasPastas = simulacoes.map { it.nomePastaCompleto }.distinct().size > 1
-                val rotulos = simulacoes.map { sim ->
-                    val data = SimpleDateFormat("dd/MM/yyyy", Locale.getDefault()).format(Date(sim.timestampPrincipal))
-                    val rotulo = if (sim.numeroSimulacao == 1) getString(R.string.sim_original, data)
-                                 else getString(R.string.sim_new, sim.numeroSimulacao - 1, data)
-                    if (variasPastas) "$rotulo · ${sim.nomePastaCompleto}" else rotulo
+            val adapterSpin = ArrayAdapter(this, R.layout.spinner_item_sim, rotulos)
+            adapterSpin.setDropDownViewResource(R.layout.spinner_dropdown_sim)
+            spinnerSim.onItemSelectedListener = null
+            spinnerSim.adapter = adapterSpin
+            val posicao = simulacoes.indexOfFirst {
+                anterior != null && it.nomePastaCompleto == anterior.nomePastaCompleto &&
+                    it.numeroSimulacao == anterior.numeroSimulacao
+            }.coerceAtLeast(0)
+            spinnerSim.setSelection(posicao)
+            spinnerSim.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+                override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                    simulacoes.getOrNull(position)?.let { if (it != simulacaoAtual) renderizarSimulacao(it) }
                 }
-                val adapterSpin = ArrayAdapter(
-                    this@PatientViewerActivity,
-                    R.layout.spinner_item_sim,
-                    rotulos
-                )
-                adapterSpin.setDropDownViewResource(R.layout.spinner_dropdown_sim)
-                spinnerSim.adapter = adapterSpin
-                spinnerSim.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
-                    override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
-                        renderizarSimulacao(simulacoes[position])
-                    }
-                    override fun onNothingSelected(parent: AdapterView<*>?) {}
-                }
-                spinnerSim.setSelection(0)  // mais recente (lista vem ordenada desc)
-            } else {
-                rowSimSelector.visibility = View.GONE
-                renderizarSimulacao(simulacoes[0])
+                override fun onNothingSelected(parent: AdapterView<*>?) {}
             }
+            val escolhida = simulacoes[posicao]
+            if (escolhida != simulacaoAtual) renderizarSimulacao(escolhida)
+        } else {
+            rowSimSelector.visibility = View.GONE
+            renderizarSimulacao(simulacoes[0])
         }
     }
 
@@ -390,6 +605,7 @@ class PatientViewerActivity : com.radioterapia.ai.BaseActivity() {
      */
     private fun mostrarResumo(sim: TreatmentPhotoFetcher.Simulacao) {
         blocoAtual = BLOCO_RESUMO
+        atualizarPainelSpeech()
         val painel = findViewById<View>(R.id.layoutPvResumo)
         viewPagerCarrossel.visibility = View.GONE
         imgVisorUnico.visibility = View.GONE
@@ -402,7 +618,7 @@ class PatientViewerActivity : com.radioterapia.ai.BaseActivity() {
         val ids = mutableListOf<String>()
         (prontuario.takeIf { it.isNotBlank() } ?: dados?.prontuario)
             ?.takeIf { it.isNotBlank() }?.let { ids.add(it) }
-        dados?.nascimento?.takeIf { it.isNotBlank() }?.let { ids.add(it) }
+        nascimentoConfirmado.ifBlank { dados?.nascimento.orEmpty() }.takeIf { it.isNotBlank() }?.let { ids.add(it) }
         ids.add(getString(R.string.resumo_sim_numero, sim.numeroSimulacao))
         findViewById<TextView>(R.id.txtResumoIds).text = ids.joinToString(" · ")
 
@@ -428,13 +644,28 @@ class PatientViewerActivity : com.radioterapia.ai.BaseActivity() {
         // Time-Out não era encontrado o resumo saía todo "não informado".
         CoroutineScope(Dispatchers.Main).launch {
             val (reg, obs) = withContext(Dispatchers.IO) { lerTimeOutEObs(sim) }
-            preencherResumoTimeOut(reg, obs, dados)
+            if (simulacaoAtual === sim && !isDestroyed) preencherResumoTimeOut(reg, obs, dados)
         }
     }
 
     /** Lê Time-Out + observações da simulação (IO). */
     private fun lerTimeOutEObs(sim: TreatmentPhotoFetcher.Simulacao):
             Pair<com.radioterapia.ai.util.TimeOutStore.Registro?, String> {
+        if (menuConfirmado) {
+            // O rótulo da pasta remota não autoriza a leitura de registros locais.
+            val pasta = runCatching {
+                val pastas = com.radioterapia.ai.util.StorageLocal.photos(this)
+                    .listFiles { f -> f.isDirectory }?.toList().orEmpty()
+                val candidatas = pastas.map {
+                    com.radioterapia.ai.sync.PastaPacienteSmb.Candidata(it.name,
+                        it.canonicalFile == it.absoluteFile)
+                }
+                val aceitas = TreatmentPhotoFetcher.pastasConfirmadas(nomePaciente, prontuario, candidatas)
+                pastas.singleOrNull { it.name == sim.nomePastaCompleto && it.name in aceitas }
+            }.getOrNull() ?: return null to ""
+            return runCatching { com.radioterapia.ai.util.TimeOutStore.ler(pasta, sim.numeroSimulacao) }.getOrNull() to
+                runCatching { com.radioterapia.ai.util.ObsStore.ler(pasta, sim.numeroSimulacao) }.getOrDefault("")
+        }
         // GUARDA: sem a pasta exata, o resolvedor desempata por uma regra mais
         // fraca e pode cair na pasta de uma homônima, cujos alertas (alergia,
         // queda, contato) apareceriam no resumo deste paciente. Só vale a pasta
@@ -666,6 +897,7 @@ class PatientViewerActivity : com.radioterapia.ai.BaseActivity() {
     private fun aplicarCarrossel(fotos: List<TreatmentPhotoFetcher.FotoInfo>, rotulos: List<String>) {
         findViewById<View>(R.id.layoutPvResumo).visibility = View.GONE
         blocoAtual = BLOCO_CARROSSEL
+        atualizarPainelSpeech()
         rotulosAtuais = rotulos
         mostrarCarrossel()
         viewPagerCarrossel.adapter = CarrosselAdapter(fotos, rotulos)
@@ -693,7 +925,7 @@ class PatientViewerActivity : com.radioterapia.ai.BaseActivity() {
         // carrossel.
         val dados = try { cadastroDestePaciente() } catch (_: Exception) { null }
         val idioma = com.radioterapia.ai.i18n.LocaleManager.obterIdiomaAtual(this)
-        val nascRaw = dados?.nascimento?.takeIf { it.isNotBlank() }
+        val nascRaw = nascimentoConfirmado.ifBlank { dados?.nascimento.orEmpty() }.takeIf { it.isNotBlank() }
         val nasc = nascRaw?.let { com.radioterapia.ai.util.DateUtils.formatarNascimento(it, idioma) }
         val pront = (prontuario.takeIf { it.isNotBlank() } ?: dados?.prontuario)?.takeIf { it.isNotBlank() }
         val partes = mutableListOf(nomePaciente)
@@ -833,16 +1065,29 @@ class PatientViewerActivity : com.radioterapia.ai.BaseActivity() {
      * já preenchidos. Atende ao fluxo "Sim" sem precisar de tela separada.
      */
     private fun resimularPaciente() {
+        if (menuConfirmado && patientCache.temConflitoNaChaveDeSimulacao(nomePaciente, prontuario)) {
+            mostrarDialogPintado(AlertDialog.Builder(this).setMessage(R.string.patient_simulation_conflict)
+                .setPositiveButton(R.string.ok, null))
+            return
+        }
         // O nascimento vai junto, lido do cadastro pela chave nome + prontuário
         // e aceito só quando o registro é deste paciente. Sem ele, a captura
         // completaria do cadastro por conta própria.
-        val nascimento = try {
-            cadastroDestePaciente()?.nascimento.orEmpty()
-        } catch (_: Exception) { "" }
-        val intent = Intent(this, com.radioterapia.ai.MainActivity::class.java).apply {
+        val nascimento = nascimentoConfirmado.ifBlank {
+            try { cadastroDestePaciente()?.nascimento.orEmpty() } catch (_: Exception) { "" }
+        }
+        val origem = intent
+        val intent = Intent(this, MainActivity::class.java).apply {
             putExtra("paciente_reusar", nomePaciente)
             putExtra("prontuario_reusar", prontuario)
             putExtra("nascimento_reusar", nascimento)
+            if (menuConfirmado) {
+                putExtra(MainActivity.EXTRA_PACIENTE_CONFIRMADO, true)
+                putExtra(MainActivity.EXTRA_ETIQUETA_CONFIRMADA,
+                    origem.getStringExtra(MainActivity.EXTRA_ETIQUETA_CONFIRMADA))
+                putExtra(MainActivity.EXTRA_TEXTO_ETIQUETA_CONFIRMADA,
+                    origem.getStringExtra(MainActivity.EXTRA_TEXTO_ETIQUETA_CONFIRMADA))
+            }
         }
         startActivity(intent)
     }
@@ -856,11 +1101,16 @@ class PatientViewerActivity : com.radioterapia.ai.BaseActivity() {
      * nascimento de outra paciente na faixa que existe para conferir a
      * identidade.
      */
-    private fun cadastroDestePaciente(): com.radioterapia.ai.patient.PatientCache.DadosPaciente? =
-        patientCache.obterDadosPaciente(nomePaciente, prontuario)?.takeIf { d ->
+    private fun cadastroDestePaciente(): com.radioterapia.ai.patient.PatientCache.DadosPaciente? {
+        if (menuConfirmado) return patientCache.dadosDaIdentidade(nomePaciente, prontuario)?.takeIf { d ->
+            nascimentoConfirmado.isBlank() || d.nascimento.isBlank() ||
+                com.radioterapia.ai.csv.CandidatosPaciente.nascimentoComparavel(d.nascimento) == nascimentoConfirmado
+        }
+        return patientCache.obterDadosPaciente(nomePaciente, prontuario)?.takeIf { d ->
             TreatmentPhotoFetcher.cadastroServeAoPaciente(prontuario, d.prontuario,
                 prontuario.isBlank() && patientCache.temHomonimos(nomePaciente))
         }
+    }
 
     companion object {
         /** Blocos do visor (preservados na rotação). */
@@ -872,5 +1122,6 @@ class PatientViewerActivity : com.radioterapia.ai.BaseActivity() {
 
         const val EXTRA_NOME = "nome"
         const val EXTRA_PRONTUARIO = "prontuario"
+        internal const val EXTRA_NASCIMENTO = "nascimento"
     }
 }

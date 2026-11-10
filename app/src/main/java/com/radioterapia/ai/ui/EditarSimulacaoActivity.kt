@@ -95,7 +95,7 @@ class EditarSimulacaoActivity : com.radioterapia.ai.BaseActivity() {
             StorageLocal.resolverPastaSim(this, nomePaciente, numeroSimulacao,
                 nomePastaServidor, prontuario).takeIf { pastaDeRegistrosServe(it) }
         } catch (_: Exception) { null }
-        if (resolvida != null && TimeOutStore.ler(resolvida, numeroSimulacao) != null) return resolvida
+        if (resolvida != null && TimeOutStore.lerProtocolo(resolvida, numeroSimulacao) != null) return resolvida
 
         val daFoto = try {
             // Pasta E número, com o prontuário: só pelo número, a simulação
@@ -128,13 +128,13 @@ class EditarSimulacaoActivity : com.radioterapia.ai.BaseActivity() {
         actMed: AutoCompleteTextView, actEq: AutoCompleteTextView, actSit: AutoCompleteTextView
     ) {
         CoroutineScope(Dispatchers.Main).launch {
-            val (reg, obs) = withContext(Dispatchers.IO) {
+            val (reg, obs, protocolo) = withContext(Dispatchers.IO) {
                 val pasta = pastaDaSimulacao()
                 val r = try { pasta?.let { TimeOutStore.ler(it, numeroSimulacao) } }
                         catch (_: Exception) { null }
                 val o = try { pasta?.let { ObsStore.ler(it, numeroSimulacao) } ?: "" }
                         catch (_: Exception) { "" }
-                r to o
+                Triple(r, o, pasta?.let { TimeOutStore.lerProtocolo(it, numeroSimulacao, r) })
             }
             if (reg != null) {
                 if (reg.medico.isNotBlank()) actMed.setText(reg.medico, false)
@@ -143,12 +143,9 @@ class EditarSimulacaoActivity : com.radioterapia.ai.BaseActivity() {
                 findViewById<com.google.android.material.switchmaterial.SwitchMaterial>(R.id.swEsRisco).isChecked = reg.riscoQueda
                 findViewById<com.google.android.material.switchmaterial.SwitchMaterial>(R.id.swEsPrec).isChecked = reg.precaucaoContato
                 findViewById<com.google.android.material.switchmaterial.SwitchMaterial>(R.id.swEsAlergia).isChecked = reg.alergia == "SIM"
-                // O protocolo GRAVADO vem pre-marcado, ao contrario da tela de
-                // confirmacao, onde nada vem marcado. A diferenca e proposital:
-                // la nao ha escolha anterior, aqui ha — e nao mostra-la faria
-                // parecer que a ficha nao tem protocolo nenhum.
-                protocoloEscolhido = reg.protocoloId.orEmpty()
             }
+            // A escolha anterior pode existir sem um Time-Out nativo.
+            protocoloEscolhido = protocolo.orEmpty()
             desenharProtocolos()
             ligarCoresDosAlertas()
             findViewById<EditText>(R.id.edtEsObs).setText(obs)
@@ -275,23 +272,6 @@ class EditarSimulacaoActivity : com.radioterapia.ai.BaseActivity() {
                         TimeOutStore.ler(pasta, numeroSimulacao)
                     } catch (_: Exception) { null }
 
-                    // Grava Time-Out + observação desta simulação.
-                    TimeOutStore.gravar(pasta, numeroSimulacao,
-                        TimeOutStore.Registro(
-                            true, med, sitio, risco, prec, equip, alergia,
-                            fracoesMax = regAnterior?.fracoesMax ?: 0,
-                            protocoloId = protocoloUi.ifBlank { regAnterior?.protocoloId ?: "" }
-                        ))
-                    ObsStore.gravar(pasta, numeroSimulacao, obs)
-                    // Guarda equipamento/médico habituais no cadastro (comodidade).
-                    // Sem prontuário e com homônimas no cadastro, não: a
-                    // atualização cairia no registro que a busca escolhe entre
-                    // elas, e o médico deste paciente iria para o da outra.
-                    if (!(prontuario.isBlank() && patientCache.temHomonimos(nomePaciente))) {
-                        equip.takeIf { it.isNotBlank() }?.let { patientCache.atualizarEquipamento(nomePaciente, it, prontuario) }
-                        med.takeIf { it.isNotBlank() }?.let { patientCache.atualizarSexoMedico(nomePaciente, "", it, prontuario) }
-                    }
-
                     // Monta a lista de fotos da simulação para regenerar o PDF.
                     val fotos = mutableListOf<File>()
                     val rotulos = mutableListOf<String>()
@@ -338,25 +318,18 @@ class EditarSimulacaoActivity : com.radioterapia.ai.BaseActivity() {
                     // reaproveita-lo ignoraria a escolha que o usuario acabou de
                     // fazer — e ele nao teria como saber que foi ignorada.
                     val protocoloGravado = protocoloUi
-                    val timeOut = if (config.pdfIncluiTimeOut)
+                    val timeOut = if (config.pdfIncluiTimeOut ||
+                        PdfBuilder.modeloExigeTimeOut(this@EditarSimulacaoActivity, protocoloGravado))
                         PdfBuilder.DadosTimeOut(med, sitio, risco, prec,
                             sim.rosto?.arquivoLocal, equip, alergia,
                             fracoesGravadas) else null
 
-                    // Remove os PDFs antigos DESTA simulação (traziam dados
-                    // velhos). GUARDA: só desta. Todas as simulações dividem a pasta, e
-                    // a regra de NomeArquivo separa pela marca no nome nos dois
-                    // esquemas. Uma regra por ausência de marca ("sem _NOVASIM"
-                    // = simulação 1) apagaria a ficha da reirradiação gravada
-                    // no esquema novo, que leva NS<n>.
-                    pasta.listFiles()?.filter { f ->
-                        f.isFile && NomeArquivo.ehFichaDaSimulacao(f.name, numeroSimulacao)
-                    }?.forEach { it.delete() }
-
                     // Gravada na pasta do paciente: nome com iniciais.
-                    val saida = File(pasta, NomeArquivo.montar(nomePaciente,
-                        NomeArquivo.Tipo.FICHA, numeroSimulacao,
-                        System.currentTimeMillis(), 1, "pdf"))
+                    val instante = System.currentTimeMillis()
+                    val saida = generateSequence(1) { it + 1 }
+                        .map { File(pasta, NomeArquivo.montar(nomePaciente,
+                            NomeArquivo.Tipo.FICHA, numeroSimulacao, instante, it, "pdf")) }
+                        .first { !it.exists() }
                     PdfBuilder.gerarFolhaPosicionamento(
                         this@EditarSimulacaoActivity, dados, fotos, saida,
                         rotulos = rotulos, landscape = config.pdfLandscape,
@@ -366,6 +339,23 @@ class EditarSimulacaoActivity : com.radioterapia.ai.BaseActivity() {
                         timeOut = timeOut,
                         margemImpressaoMm = config.pdfMargemMm,
                         protocoloId = protocoloGravado)
+                    val registro = TimeOutStore.Registro(
+                        true, med, sitio, risco, prec, equip, alergia,
+                        fracoesMax = fracoesGravadas, protocoloId = protocoloGravado)
+                    if (!TimeOutStore.gravar(pasta, numeroSimulacao, registro) ||
+                        !ObsStore.gravar(pasta, numeroSimulacao, obs) ||
+                        !TimeOutStore.gravarProtocolo(pasta, numeroSimulacao, protocoloGravado)) {
+                        saida.delete()
+                        return@withContext false
+                    }
+                    // Um anexo inválido não deve apagar a ficha que já existe.
+                    pasta.listFiles()?.filter { f ->
+                        f != saida && f.isFile && NomeArquivo.ehFichaDaSimulacao(f.name, numeroSimulacao)
+                    }?.forEach { it.delete() }
+                    if (!(prontuario.isBlank() && patientCache.temHomonimos(nomePaciente))) {
+                        equip.takeIf { it.isNotBlank() }?.let { patientCache.atualizarEquipamento(nomePaciente, it, prontuario) }
+                        med.takeIf { it.isNotBlank() }?.let { patientCache.atualizarSexoMedico(nomePaciente, "", it, prontuario) }
+                    }
                     true
                 } catch (_: Exception) { false }
             }

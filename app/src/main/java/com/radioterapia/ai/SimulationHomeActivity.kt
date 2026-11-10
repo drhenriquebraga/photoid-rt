@@ -142,36 +142,20 @@ class SimulationHomeActivity : BaseActivity() {
     } catch (_: Exception) { "" }
 
     private fun iniciarNovoPaciente() {
-        // Em E1 abrimos a MainActivity (stub). Em E2 vai pra MainActivity completa.
-        if (sessionManager.temRascunho()) {
-            // Descartar (destrutivo) em vermelho, Continuar (seguro) em verde.
-            mostrarDialogPintado(
-                AlertDialog.Builder(this)
-                    .setTitle(R.string.draft_in_progress)
-                    .setMessage(R.string.confirm_discard_draft)
-                    .setPositiveButton(R.string.discard_draft) { _, _ ->
-                        sessionManager.limparSessao()
-                        abrirCaptura(novaSimulacao = true)
-                    }
-                    .setNegativeButton(R.string.continue_draft) { _, _ ->
-                        abrirCaptura(novaSimulacao = false)
-                    },
-                destrutivo = android.content.DialogInterface.BUTTON_POSITIVE,
-                seguro = android.content.DialogInterface.BUTTON_NEGATIVE)
-            return
-        }
-        abrirCaptura(novaSimulacao = true)
+        startActivity(Intent(this, MainActivity::class.java).apply {
+            putExtra(MainActivity.EXTRA_IDENTIFICAR_PACIENTE, true)
+        })
     }
 
     private fun continuarRascunho() {
-        abrirCaptura(novaSimulacao = false)
-    }
-
-    private fun abrirCaptura(novaSimulacao: Boolean) {
-        val intent = Intent(this, MainActivity::class.java).apply {
-            putExtra(EXTRA_NOVA_SIMULACAO, novaSimulacao)
+        sessionManager.recarregar()
+        if (!sessionManager.temRascunho()) {
+            iniciarNovoPaciente()
+            return
         }
-        startActivity(intent)
+        startActivity(Intent(this, MainActivity::class.java).apply {
+            putExtra(EXTRA_NOVA_SIMULACAO, false)
+        })
     }
 
     private fun confirmarDescartarRascunho() {

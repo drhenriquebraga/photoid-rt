@@ -121,6 +121,58 @@ class ProtocoloRegrasTest {
         assertEquals(lidos, relidos)
     }
 
+    @Test
+    fun `modelos retirados do piloto voltam ao padrao sem perder anexos`() {
+        for (modeloRetirado in listOf("capa", "conferencia", "marca")) {
+            val protocolo = ProtocoloStore.deJson(JSONObject(
+                """
+                {
+                  "id": "p1",
+                  "modelo_inicial": "$modeloRetirado",
+                  "paginas": [{"arquivo": "anexo.pdf"}],
+                  "paginas_iniciais": [{"arquivo": "abertura.pdf"}],
+                  "ajustes_iniciais": {
+                    "$modeloRetirado:fotos": {"ex": 20},
+                    "painel:fotos": {"ex": 30},
+                    "painel_retrato:fotos": {"ex": 35}
+                  }
+                }
+                """.trimIndent()))!!
+
+            assertEquals(ModeloFichaInicial.PADRAO, protocolo.modeloInicial)
+            assertEquals(listOf(Pagina("anexo.pdf")), protocolo.paginas)
+            assertEquals(listOf(Pagina("abertura.pdf")), protocolo.paginasIniciais)
+            assertEquals(mapOf(
+                "painel:fotos" to Posicao(etqXmm = 30f),
+                "painel_retrato:fotos" to Posicao(etqXmm = 35f)), protocolo.ajustesIniciais)
+            val exportado = ProtocoloStore.protocoloParaJson(protocolo)
+            assertFalse(exportado.has("modelo_inicial"))
+            assertEquals(protocolo, ProtocoloStore.deJson(exportado))
+        }
+    }
+
+    @Test
+    fun `os dois paineis mantem a calibracao separada ao exportar e reler`() {
+        val protocolo = ProtocoloStore.deJson(JSONObject(
+            """
+            {
+              "id": "p1",
+              "modelo_inicial": "painel_retrato",
+              "ajustes_iniciais": {
+                "painel:fotos": {"ex": 20},
+                "painel_retrato:fotos": {"ex": 35}
+              }
+            }
+            """.trimIndent()))!!
+
+        val exportado = ProtocoloStore.protocoloParaJson(protocolo)
+        assertEquals("painel_retrato", exportado.getString("modelo_inicial"))
+        val relido = ProtocoloStore.deJson(exportado)!!
+        assertEquals(Posicao(etqXmm = 35f), relido.posicaoInicial(ModeloFichaInicial.TIPO_FOTOS))
+        assertEquals(Posicao(etqXmm = 20f), relido.copy(modeloInicial = ModeloFichaInicial.PAINEL)
+            .posicaoInicial(ModeloFichaInicial.TIPO_FOTOS))
+    }
+
     /**
      * Protocolo sem nome de PDF nem ajuste grava só as chaves de antes. É o
      * que mantém o arquivo idêntico para quem não usou nada novo.
@@ -128,6 +180,9 @@ class ProtocoloRegrasTest {
     @Test
     fun `protocolo intocado grava so as chaves de antes`() {
         val p = ProtocoloStore.listaDeTexto(listaAntiga)[1]
+        assertEquals(ModeloFichaInicial.PADRAO, p.modeloInicial)
+        assertTrue(p.paginasIniciais.isEmpty())
+        assertTrue(p.ajustesIniciais.isEmpty())
         val o = ProtocoloStore.protocoloParaJson(p)
         assertEquals(setOf("id", "nome", "miniatura", "rubricario", "paginas"),
             o.keys().asSequence().toSet())
@@ -143,6 +198,53 @@ class ProtocoloRegrasTest {
         assertEquals("Clinica A", o.getString("rubricario_nome"))
         assertEquals(setOf("id", "nome", "miniatura", "rubricario", "rubricario_nome", "paginas"),
             o.keys().asSequence().toSet())
+    }
+
+    @Test
+    fun `abertura propria e anexos viajam com suas calibracoes separadas`() {
+        val inicial = Pagina("capa.pdf", verso = "capa-verso.pdf", nome = "Capa")
+            .comPosicao(1, Posicao(etqXmm = 35f))
+        val posicaoPainel = Posicao(etqXmm = 25f, logoAtivo = true)
+        val p = Protocolo("p1", "Mama", false, miniatura = "mini.png",
+            paginas = listOf(Pagina("anexo.pdf")),
+            modeloInicial = ModeloFichaInicial.PDF_PROPRIO,
+            paginasIniciais = listOf(inicial),
+            ajustesIniciais = mapOf("painel:fotos" to posicaoPainel))
+
+        val o = ProtocoloStore.protocoloParaJson(p, rubricarioNome = "Clinica A")
+        assertEquals("pdf_proprio", o.getString("modelo_inicial"))
+        val relido = ProtocoloStore.deJson(o)!!
+        assertEquals(p, relido)
+        assertEquals(setOf("anexo.pdf", "capa.pdf", "capa-verso.pdf", "mini.png"),
+            relido.arquivosReferenciados().toSet())
+        assertEquals(posicaoPainel, relido.copy(modeloInicial = ModeloFichaInicial.PAINEL)
+            .posicaoInicial(ModeloFichaInicial.TIPO_FOTOS))
+    }
+
+    @Test
+    fun `ignora ids caminhos e ajustes iniciais invalidos`() {
+        val p = ProtocoloStore.deJson(JSONObject(
+            """
+            {
+              "id": "p1",
+              "modelo_inicial": "inexistente",
+              "paginas_iniciais": [
+                {"arquivo": "../fora.pdf"},
+                {"arquivo": "capa.pdf", "verso": "../verso.pdf"},
+                {"arquivo": "imagem.png"},
+                {"arquivo": "capa.PDF"}
+              ],
+              "ajustes_iniciais": {
+                "painel:fotos": {"ex": 16, "rd": false},
+                "painel:timeout": {"ew": -1},
+                "painel:outro": {},
+                "nenhum:fotos": {}
+              }
+            }
+            """.trimIndent()))!!
+        assertEquals(ModeloFichaInicial.PADRAO, p.modeloInicial)
+        assertEquals(listOf("capa.PDF"), p.paginasIniciais.map { it.arquivo })
+        assertEquals(mapOf("painel:fotos" to Posicao(etqXmm = 16f)), p.ajustesIniciais)
     }
 
     @Test

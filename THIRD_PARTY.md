@@ -29,6 +29,7 @@ way. We record the absence rather than attribute a position nobody wrote.
 
 | Component | Version | Licence | Holder |
 |---|---|---|---|
+| Anton Regular (PDF headings) | — | SIL Open Font License 1.1 | The Anton Project Authors |
 | `androidx.appcompat:appcompat` | 1.6.1 | Apache-2.0 | The Android Open Source Project |
 | `androidx.camera:camera-camera2` | 1.3.1 | Apache-2.0 | The Android Open Source Project |
 | `androidx.camera:camera-core` | 1.3.1 | Apache-2.0 | The Android Open Source Project |

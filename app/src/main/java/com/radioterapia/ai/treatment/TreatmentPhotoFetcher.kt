@@ -2,16 +2,26 @@ package com.radioterapia.ai.treatment
 
 import android.content.Context
 import com.hierynomus.mssmb2.SMB2CreateDisposition
+import com.hierynomus.mssmb2.SMB2CreateOptions
 import com.hierynomus.mssmb2.SMB2ShareAccess
 import com.hierynomus.smbj.SMBClient
 import com.hierynomus.smbj.SmbConfig
 import com.hierynomus.smbj.auth.AuthenticationContext
 import com.hierynomus.smbj.share.DiskShare
 import com.radioterapia.ai.AppConfig
+import com.radioterapia.ai.BuildConfig
+import com.radioterapia.ai.csv.BasePacientesInstitucional
 import com.radioterapia.ai.security.CredentialStore
+import com.radioterapia.ai.sync.PastaPacienteSmb
+import com.radioterapia.ai.sync.PerfilStore
+import com.radioterapia.ai.sync.SyncConfig
+import com.radioterapia.ai.sync.destino.DestinoSmb
 import com.radioterapia.ai.util.NomeArquivo
 import com.radioterapia.ai.util.StorageLocal
 import java.io.File
+import java.io.IOException
+import java.io.OutputStream
+import java.security.MessageDigest
 import java.text.Normalizer
 import java.util.EnumSet
 import java.util.Locale
@@ -107,7 +117,19 @@ class TreatmentPhotoFetcher(private val context: Context) {
      *   outro. Vazio, entram todas as que casam pelo nome, e cada simulação traz
      *   em [Simulacao.nomePastaCompleto] a pasta de onde veio.
      */
-    suspend fun buscarSimulacoes(nomePaciente: String, prontuario: String = ""): List<Simulacao> {
+    suspend fun buscarSimulacoes(nomePaciente: String, prontuario: String = "",
+                                 identidadeConfirmada: Boolean = false): List<Simulacao> {
+        if (identidadeConfirmada) {
+            if (nomePaciente.isBlank() || prontuario.isBlank()) return emptyList()
+            val locais = buscarSimulacoesLocais(nomePaciente, prontuario, identidadeConfirmada = true)
+            val remotas = buscarScansConfirmados(nomePaciente, prontuario)
+            return (locais + remotas).groupBy(Simulacao::numeroSimulacao).values.map { grupo ->
+                val principal = grupo.first()
+                val fotos = grupo.flatMap(Simulacao::fotos).distinctBy { it.nomeOriginal.lowercase(Locale.ROOT) }
+                principal.copy(fotos = fotos, timestampPrincipal = grupo.maxOf(Simulacao::timestampPrincipal),
+                    arquivoPdfLocal = grupo.mapNotNull(Simulacao::arquivoPdfLocal).maxByOrNull(File::lastModified))
+            }.sortedByDescending(Simulacao::timestampPrincipal)
+        }
         val nomeNorm = normalizarNome(nomePaciente)
 
         // Tenta servidor
@@ -119,8 +141,42 @@ class TreatmentPhotoFetcher(private val context: Context) {
         return buscarLocal(nomeNorm, prontuario)
     }
 
-    private fun buscarNoServidor(nomeNorm: String): List<Simulacao> {
-        val destinos = config.obterDestinosAtivos()
+    suspend fun buscarSimulacoesLocais(nome: String, prontuario: String,
+                                      identidadeConfirmada: Boolean = false): List<Simulacao> {
+        if (identidadeConfirmada && (nome.isBlank() || prontuario.isBlank())) return emptyList()
+        return buscarLocal(if (identidadeConfirmada) nome else normalizarNome(nome), prontuario, identidadeConfirmada)
+    }
+
+    private fun buscarScansConfirmados(nome: String, prontuario: String): List<Simulacao> {
+        val store = PerfilStore(context)
+        val fontes = BasePacientesInstitucional.fontes(store.listar())
+        if (fontes.isEmpty()) return buscarNoServidor(normalizarNome(nome), nome to prontuario)
+        val perfil = fontes.singleOrNull()?.perfil ?: return emptyList()
+        if (!SyncConfig(context).ativo) return emptyList()
+        val institucional = BasePacientesInstitucional.paraPerfil(context, perfil)?.buscarParaRoteamento(prontuario)
+        if (institucional != null && (institucional.prontuario != prontuario ||
+                !PastaPacienteSmb.nomesEquivalentes(institucional.nome, nome))) return emptyList()
+        val destino = DestinoSmb(perfil, store.senha(perfil.id))
+        return try {
+            val pastas = destino.localizarPastasSpeech(nome, prontuario) as? PastaPacienteSmb.Resultado.Encontrada
+                ?: return emptyList()
+            if (!institucional?.pasta.isNullOrEmpty() && institucional?.pasta != pastas.pasta) return emptyList()
+            val fonte = listOf(perfil.id, perfil.host, perfil.portaEfetiva().toString(), perfil.share,
+                perfil.caminhoRemoto, perfil.usuario, perfil.dominio)
+            (listOf(pastas.pasta) + pastas.irmas).flatMap { pasta ->
+                montarConfirmadas(nome, prontuario, pasta, fonte, destino.listarDocumentosPaciente(pasta)) { arq, out ->
+                    destino.copiarDocumentoPaciente(pasta, arq, out)
+                }
+            }
+        } catch (_: Exception) { emptyList() }
+        finally { destino.fechar() }
+    }
+
+    private fun buscarNoServidor(nomeNorm: String, confirmada: Pair<String, String>? = null): List<Simulacao> {
+        val todosDestinos = config.obterDestinosAtivos()
+        // Não se pode presumir que o mesmo prontuário pertença à mesma pessoa em duas raízes.
+        val destinos = if (confirmada == null) todosDestinos else
+            listOfNotNull(todosDestinos.filter { it.valido() }.distinct().singleOrNull())
         if (destinos.isEmpty()) return emptyList()
         if (config.smbUsuario.isBlank() || credentials.obterSenha().isBlank()) return emptyList()
 
@@ -129,10 +185,12 @@ class TreatmentPhotoFetcher(private val context: Context) {
             try {
                 val (host, share, subpastaBase) = decomporUnc(destino.caminhoUNC)
                     ?: continue
-                val cfg = SmbConfig.builder().withTimeout(15_000, TimeUnit.MILLISECONDS).build()
+                val cfg = SmbConfig.builder().withTimeout(15_000, TimeUnit.MILLISECONDS).apply {
+                    if (confirmada != null) withSigningRequired(true)
+                }.build()
                 val smbClient = SMBClient(cfg)
 
-                smbClient.connect(host).use { conn ->
+                smbClient.connect(host, if (confirmada == null) 445 else destino.porta).use { conn ->
                     val auth = AuthenticationContext(
                         config.smbUsuario,
                         credentials.obterSenha().toCharArray(),
@@ -148,6 +206,28 @@ class TreatmentPhotoFetcher(private val context: Context) {
                             !it.fileName.startsWith(".")
                         }
                     } catch (_: Exception) { return@use emptyList<Simulacao>() }
+
+                    if (confirmada != null) {
+                        val (nome, prontuario) = confirmada
+                        val candidatas = todasPastas.map {
+                            PastaPacienteSmb.Candidata(it.fileName, it.fileAttributes.toLong() and 0x400L == 0L)
+                        }
+                        val pastas = pastasConfirmadas(nome, prontuario, candidatas)
+                        val fonte = listOf(host, destino.porta.toString(), share, pastaBase, config.smbUsuario, config.smbDominio)
+                        val sims = pastas.flatMap { pasta ->
+                            val caminho = listOf(pastaBase, pasta).filter(String::isNotEmpty).joinToString("\\")
+                            val arquivos = diskShare.list(caminho).mapNotNull { item ->
+                                if (item.fileAttributes.toLong() and 0x410L != 0L) return@mapNotNull null
+                                DestinoSmb.Entrada(item.fileName, false, item.endOfFile,
+                                    modificadoEm = item.lastWriteTime.toEpochMillis())
+                            }
+                            montarConfirmadas(nome, prontuario, pasta, fonte, arquivos) { arq, out ->
+                                copiarLegadoConfirmado(diskShare, "$caminho\\${arq.nome}", arq, out)
+                            }
+                        }
+                        if (sims.isNotEmpty()) return sims
+                        return@use emptyList<Simulacao>()
+                    }
 
                     val pastasPaciente = todasPastas.filter { fi ->
                         val n = normalizarNome(fi.fileName)
@@ -274,10 +354,11 @@ class TreatmentPhotoFetcher(private val context: Context) {
     }
 
     /** Fallback: lê fotos da pasta Pictures local (se a simulação foi feita neste tablet). */
-    private fun buscarLocal(nomeNorm: String, prontuario: String): List<Simulacao> {
+    private fun buscarLocal(nomeNorm: String, prontuario: String,
+                            identidadeConfirmada: Boolean = false): List<Simulacao> {
         // Se há pasta SAF configurada (fluxo novo, item local), varre por lá.
         if (config.pastaFotosUri.isNotBlank()) {
-            val saf = buscarLocalSaf(nomeNorm, prontuario)
+            val saf = buscarLocalSaf(nomeNorm, prontuario, identidadeConfirmada)
             if (saf.isNotEmpty()) return saf
             // se nada na SAF, ainda tenta os caminhos abaixo
         }
@@ -291,13 +372,15 @@ class TreatmentPhotoFetcher(private val context: Context) {
             // sistema de arquivos, e a primeira pode ser a da homônima — com as
             // fotos, a ficha e os alertas do Time-Out dela.
             val todas = appPhotos.listFiles { f -> f.isDirectory }?.toList().orEmpty()
-            val aceitas = escolherPastasPaciente(todas.map { it.name }, nomeNorm, prontuario).aceitas
+            val aceitas = if (identidadeConfirmada) pastasConfirmadas(nomeNorm, prontuario, todas.map {
+                PastaPacienteSmb.Candidata(it.name, it.canonicalFile == it.absoluteFile)
+            }) else escolherPastasPaciente(todas.map { it.name }, nomeNorm, prontuario).aceitas
             val doPaciente = todas.filter { it.name in aceitas }.flatMap { pastaPac ->
                 val arquivos = pastaPac.listFiles { _, name ->
                     (name.endsWith(".jpg", true) || name.endsWith(".jpeg", true)) &&
                         !ehOriginal(name)
-                }?.toList() ?: emptyList()
-                if (arquivos.isEmpty()) return@flatMap emptyList<Simulacao>()
+                }?.filter { !identidadeConfirmada || arquivoLocalRegular(it) }.orEmpty()
+                if (arquivos.isEmpty() && !identidadeConfirmada) return@flatMap emptyList<Simulacao>()
                 // SEPARA POR SIMULACAO. Antes tudo voltava como UMA simulacao
                 // de numero 1, e o efeito nao era so o seletor da tela do
                 // paciente nunca aparecer: o carrossel misturava as fotos da
@@ -307,10 +390,15 @@ class TreatmentPhotoFetcher(private val context: Context) {
                 // "NS<n>" no esquema novo e "_NOVASIMn" no legado —, so
                 // ninguem estava olhando.
                 val pdfs = pastaPac.listFiles { _, name -> name.endsWith(".pdf", true) }
-                    ?.toList().orEmpty()
-                arquivos
-                    .groupBy { numeroSimDoArquivo(it.name) }
-                    .map { (numSim, doGrupo) ->
+                    ?.filter { !identidadeConfirmada || arquivoLocalRegular(it) }.orEmpty()
+                val numPasta = extrairNumeroSimulacao(pastaPac.name)
+                fun numero(arq: File) = numeroSimDoArquivo(arq.name).let {
+                    if (identidadeConfirmada && it == 1) numPasta else it
+                }
+                val porSim = arquivos.groupBy(::numero)
+                val numeros = if (identidadeConfirmada) porSim.keys + pdfs.map(::numero) else porSim.keys
+                numeros.map { numSim ->
+                        val doGrupo = porSim[numSim].orEmpty()
                         val fotos = doGrupo.map { arq ->
                             FotoInfo(arquivoLocal = arq, nomeOriginal = arq.name,
                                 tipo = identificarTipo(arq.name),
@@ -320,13 +408,13 @@ class TreatmentPhotoFetcher(private val context: Context) {
                         // recente da pasta entregaria a ficha da reirradiacao
                         // a quem abriu a simulacao original.
                         val pdfLocal = pdfs
-                            .filter { numeroSimDoArquivo(it.name) == numSim }
+                            .filter { numero(it) == numSim }
                             .maxByOrNull { it.lastModified() }
                         Simulacao(
                             nomePaciente = nomeNorm,
                             nomePastaCompleto = pastaPac.name,
                             numeroSimulacao = numSim,
-                            timestampPrincipal = fotos.maxOfOrNull { it.timestamp } ?: 0L,
+                            timestampPrincipal = fotos.maxOfOrNull { it.timestamp } ?: pdfLocal?.lastModified() ?: 0L,
                             fotos = fotos, origem = Origem.LOCAL_TABLET,
                             arquivoPdfLocal = pdfLocal)
                     }
@@ -334,6 +422,7 @@ class TreatmentPhotoFetcher(private val context: Context) {
             if (doPaciente.isNotEmpty()) return doPaciente.sortedByDescending { it.timestampPrincipal }
         }
 
+        if (identidadeConfirmada || BuildConfig.CONSULTA_VOZ) return emptyList()
         val pastaLocal = config.pastaBaseLocal.trimEnd('/')
         val baseDir = try {
             @Suppress("DEPRECATION")
@@ -391,21 +480,26 @@ class TreatmentPhotoFetcher(private val context: Context) {
      * As pastas lidas são as da regra de escolha ([escolherPastasPaciente]):
      * com prontuário, a pasta de uma homônima de outro prontuário não entra.
      */
-    private fun buscarLocalSaf(nomeNorm: String, prontuario: String): List<Simulacao> {
+    private fun buscarLocalSaf(nomeNorm: String, prontuario: String, identidadeConfirmada: Boolean): List<Simulacao> {
         return try {
             val base = androidx.documentfile.provider.DocumentFile.fromTreeUri(
                 context, android.net.Uri.parse(config.pastaFotosUri)) ?: return emptyList()
             // Navega <base>/PhotoID_RT/PHOTOS
             val photos = base.findFile("PhotoID_RT")?.findFile("PHOTOS") ?: return emptyList()
             val todas = photos.listFiles().filter { it.isDirectory }
-            val aceitas = escolherPastasPaciente(todas.mapNotNull { it.name }, nomeNorm, prontuario).aceitas
+            val nomes = todas.mapNotNull { it.name }
+            val aceitas = if (identidadeConfirmada) pastasConfirmadas(nomeNorm, prontuario,
+                nomes.map { PastaPacienteSmb.Candidata(it) }) else escolherPastasPaciente(nomes, nomeNorm, prontuario).aceitas
             val pastas = todas.filter { doc -> doc.name?.let { it in aceitas } == true }
             pastas.flatMap { pasta ->
-                val cachePasta = File(cacheDir, "saf_${(pasta.name ?: "x").replace(' ', '_')}").apply { mkdirs() }
+                val chave = if (identidadeConfirmada) chaveCacheConfirmado(listOf("saf", pasta.uri.toString(), prontuario))
+                            else "saf_${(pasta.name ?: "x").replace(' ', '_')}"
+                val cachePasta = File(cacheDir, chave).apply { mkdirs() }
                 val fotos = mutableListOf<FotoInfo>()
                 val pdfDocs = mutableListOf<androidx.documentfile.provider.DocumentFile>()
                 pasta.listFiles().forEach { doc ->
                     val nome = doc.name ?: return@forEach
+                    if (identidadeConfirmada && !PastaPacienteSmb.segmentoSeguro(nome)) return@forEach
                     if (nome.startsWith(".")) return@forEach
                     val low = nome.lowercase()
                     when {
@@ -425,12 +519,19 @@ class TreatmentPhotoFetcher(private val context: Context) {
                         low.endsWith(".pdf") -> pdfDocs.add(doc)
                     }
                 }
-                fotos.groupBy { numeroSimDoArquivo(it.nomeOriginal) }
-                    .map { (numSim, doGrupo) ->
+                val numPasta = extrairNumeroSimulacao(pasta.name.orEmpty())
+                fun numero(nome: String) = numeroSimDoArquivo(nome).let {
+                    if (identidadeConfirmada && it == 1) numPasta else it
+                }
+                val porSim = fotos.groupBy { numero(it.nomeOriginal) }
+                val numeros = if (identidadeConfirmada) porSim.keys + pdfDocs.map { numero(it.name.orEmpty()) }
+                              else porSim.keys
+                numeros.mapNotNull { numSim ->
+                        val doGrupo = porSim[numSim].orEmpty()
                         // O PDF MAIS RECENTE com a marca DESTA simulação (a folha
                         // é cumulativa, só a versão mais nova vale).
                         val pdfDoc = pdfDocs
-                            .filter { numeroSimDoArquivo(it.name ?: "") == numSim }
+                            .filter { numero(it.name.orEmpty()) == numSim }
                             .maxByOrNull { it.lastModified() }
                         // GUARDA: ficha só se a cópia é a do documento atual.
                         // "Salvar alterações" regrava a ficha corrigida com o
@@ -442,11 +543,12 @@ class TreatmentPhotoFetcher(private val context: Context) {
                             if (copiarSeMudou(doc, destino)) destino
                             else { destino.delete(); null }
                         }
+                        if (doGrupo.isEmpty() && pdfLocal == null) return@mapNotNull null
                         Simulacao(
                             nomePaciente = nomeNorm,
                             nomePastaCompleto = pasta.name ?: "",
                             numeroSimulacao = numSim,
-                            timestampPrincipal = doGrupo.maxOfOrNull { it.timestamp } ?: 0L,
+                            timestampPrincipal = doGrupo.maxOfOrNull { it.timestamp } ?: pdfDoc?.lastModified() ?: 0L,
                             fotos = doGrupo,
                             origem = Origem.LOCAL_TABLET,
                             arquivoPdfLocal = pdfLocal
@@ -454,6 +556,80 @@ class TreatmentPhotoFetcher(private val context: Context) {
                     }
             }.sortedByDescending { it.timestampPrincipal }
         } catch (_: Exception) { emptyList() }
+    }
+
+    private fun montarConfirmadas(nome: String, prontuario: String, pasta: String, fonte: List<String>,
+                                   entradas: List<DestinoSmb.Entrada>,
+                                   copiar: (DestinoSmb.Entrada, OutputStream) -> Long): List<Simulacao> {
+        val validas = entradas.filter {
+            !it.diretorio && !it.nome.startsWith(".") && PastaPacienteSmb.segmentoSeguro(it.nome) &&
+                it.tamanho in 1L..LIMITE_DOCUMENTO_CONFIRMADO
+        }
+        val numPasta = extrairNumeroSimulacao(pasta)
+        fun numero(arquivo: String): Int = numeroSimDoArquivo(arquivo).let { if (it == 1) numPasta else it }
+        val fotos = validas.filter {
+            (it.nome.endsWith(".jpg", true) || it.nome.endsWith(".jpeg", true)) && !ehOriginal(it.nome)
+        }.mapNotNull { arq ->
+            salvarCacheConfirmado(fonte, prontuario, pasta, arq, copiar)?.let {
+                FotoInfo(it, arq.nome, identificarTipo(arq.nome), arq.modificadoEm)
+            }
+        }
+        val pdfs = validas.filter { it.nome.endsWith(".pdf", true) }
+        val porSim = fotos.groupBy { numero(it.nomeOriginal) }
+        return (porSim.keys + pdfs.map { numero(it.nome) }).mapNotNull { n ->
+            val grupo = porSim[n].orEmpty()
+            val entrada = pdfs.filter { numero(it.nome) == n }.maxByOrNull { it.modificadoEm }
+            val pdf = entrada?.let { salvarCacheConfirmado(fonte, prontuario, pasta, it, copiar) }
+            if (grupo.isEmpty() && pdf == null) return@mapNotNull null
+            Simulacao(nome, pasta, n, grupo.maxOfOrNull(FotoInfo::timestamp) ?: entrada?.modificadoEm ?: 0L,
+                grupo, Origem.SERVIDOR, pdf)
+        }
+    }
+
+    private fun arquivoLocalRegular(arquivo: File): Boolean = arquivo.isFile &&
+        runCatching { arquivo.canonicalFile == arquivo.absoluteFile }.getOrDefault(false)
+
+    private fun salvarCacheConfirmado(fonte: List<String>, prontuario: String, pasta: String,
+                                       entrada: DestinoSmb.Entrada,
+                                       copiar: (DestinoSmb.Entrada, OutputStream) -> Long): File? {
+        val dir = File(cacheDir, chaveCacheConfirmado(fonte + listOf(prontuario, pasta))).apply { mkdirs() }
+        val arquivo = File(dir, entrada.nome)
+        if (entrada.modificadoEm > 0 && arquivo.isFile && arquivo.length() == entrada.tamanho &&
+            arquivo.lastModified() == entrada.modificadoEm) return arquivo
+        return try {
+            val temp = File.createTempFile("scan-", ".tmp", dir)
+            try {
+                val tamanho = temp.outputStream().use { out -> copiar(entrada, out) }
+                if (tamanho != entrada.tamanho || temp.length() != tamanho) throw IOException()
+                if (entrada.modificadoEm > 0) temp.setLastModified(entrada.modificadoEm)
+                android.system.Os.rename(temp.absolutePath, arquivo.absolutePath)
+                arquivo
+            } finally { temp.delete() }
+        } catch (_: Exception) { null }
+    }
+
+    private fun copiarLegadoConfirmado(share: DiskShare, caminho: String, entrada: DestinoSmb.Entrada,
+                                        saida: OutputStream): Long = share.openFile(
+        caminho, EnumSet.of(com.hierynomus.msdtyp.AccessMask.GENERIC_READ), null,
+        SMB2ShareAccess.ALL, SMB2CreateDisposition.FILE_OPEN,
+        EnumSet.of(SMB2CreateOptions.FILE_OPEN_REPARSE_POINT),
+    ).use { remoto ->
+        val info = remoto.fileInformation
+        if (info.basicInformation.fileAttributes.toLong() and 0x410L != 0L ||
+            info.standardInformation.endOfFile != entrada.tamanho ||
+            info.basicInformation.lastWriteTime.toEpochMillis() != entrada.modificadoEm) throw IOException()
+        val buffer = ByteArray(64 * 1024)
+        var total = 0L
+        while (total < entrada.tamanho) {
+            val lidos = remoto.read(buffer, total, 0, minOf(buffer.size.toLong(), entrada.tamanho - total).toInt())
+            if (lidos <= 0) throw IOException()
+            saida.write(buffer, 0, lidos)
+            total += lidos
+        }
+        val fim = remoto.fileInformation
+        if (fim.standardInformation.endOfFile != entrada.tamanho ||
+            fim.basicInformation.lastWriteTime.toEpochMillis() != entrada.modificadoEm) throw IOException()
+        total
     }
 
     /**
@@ -561,6 +737,19 @@ class TreatmentPhotoFetcher(private val context: Context) {
     }
 
     companion object {
+        private const val LIMITE_DOCUMENTO_CONFIRMADO = 64L * 1024 * 1024
+
+        internal fun pastasConfirmadas(nome: String, prontuario: String,
+                                        candidatas: Collection<PastaPacienteSmb.Candidata>): Set<String> {
+            val pastas = PastaPacienteSmb.resolver(nome, prontuario, candidatas, incluirVariantes = true)
+                as? PastaPacienteSmb.Resultado.Encontrada ?: return emptySet()
+            return (listOf(pastas.pasta) + pastas.irmas).toSet()
+        }
+
+        private fun chaveCacheConfirmado(componentes: List<String>): String = "verificado_" +
+            MessageDigest.getInstance("SHA-256").digest(componentes.joinToString("\u0000").toByteArray())
+                .joinToString("") { "%02x".format(it) }
+
         /**
          * A cópia em cache ainda é a do documento de origem?
          *

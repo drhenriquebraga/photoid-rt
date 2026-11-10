@@ -35,15 +35,7 @@
          PhotoID_RT na RAIZ do armazenamento e gravar fotos + PDF. -->
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
 
-    <!-- SEM permissão de microfone, de propósito.
-         O comando por voz chegou a ser implementado e foi RETIRADO: a garantia
-         de que o áudio não sai do aparelho depende da API on-device do Android
-         13+. Abaixo disso, EXTRA_PREFER_OFFLINE é apenas uma preferência, e sem
-         o pacote de idioma instalado o sistema envia o áudio à rede. Como o app
-         é universal e o parque de tablets das clínicas é desconhecido, não há
-         como prometer processamento local em todas as versões — e o microfone
-         de uma sala de simulação capta a conversa com o paciente.
-         Não reintroduzir sem que a promessa valha em TODAS as versões alvo. -->
+    <!-- Somente a variante piloto da consulta por voz declara microfone. -->
 
     <application
         android:name=".RadioterapiaApp"

@@ -233,6 +233,10 @@ class SettingsActivity : com.radioterapia.ai.BaseActivity() {
             it.findViewById<Button>(R.id.btnChooseBackupFolder).setOnClickListener {
                 abrirSeletorPasta(seletorPastaBaseLauncher)
             }
+            if (com.radioterapia.ai.BuildConfig.CONSULTA_VOZ) {
+                it.findViewById<Button>(R.id.btnChooseBackupFolder).visibility = View.GONE
+                it.findViewById<Button>(R.id.btnResetBackupFolder).visibility = View.GONE
+            }
             it.findViewById<Button>(R.id.btnResetBackupFolder).setOnClickListener {
                 if (!com.radioterapia.ai.util.StorageLocal.temAcessoTotal()) {
                     androidx.appcompat.app.AlertDialog.Builder(this)
@@ -323,6 +327,15 @@ class SettingsActivity : com.radioterapia.ai.BaseActivity() {
 
             desenharPerfisSync()
             atualizarEstadoSync()
+        }
+
+        if (com.radioterapia.ai.BuildConfig.CONSULTA_VOZ) {
+            adicionarGrupo("🎙️", R.string.voice_settings_title, R.layout.group_voice_settings) {
+                it.findViewById<Button>(R.id.btnAbrirConfiguracaoVoz).setOnClickListener {
+                    startActivity(Intent().setClassName(this,
+                        "com.radioterapia.ai.voice.ConfigurarVozActivity"))
+                }
+            }
         }
 
         adicionarGrupo("📄", R.string.group_pdf, R.layout.group_pdf) {
@@ -444,8 +457,8 @@ class SettingsActivity : com.radioterapia.ai.BaseActivity() {
             it.findViewById<Button>(R.id.btnRestoreAll).setOnClickListener { confirmarRestaurarPadroes() }
         }
 
-        adicionarGrupo("⬆️", R.string.group_update, R.layout.group_update) {
-            montarAtualizacao(it)
+        if (!com.radioterapia.ai.BuildConfig.CONSULTA_VOZ) {
+            adicionarGrupo("⬆️", R.string.group_update, R.layout.group_update) { montarAtualizacao(it) }
         }
 
         adicionarGrupo("ℹ️", R.string.group_about, R.layout.group_about) {
@@ -457,10 +470,12 @@ class SettingsActivity : com.radioterapia.ai.BaseActivity() {
         // Termos e Privacidade - acessível também depois do consentimento
         adicionarGrupo("📜", R.string.terms_and_privacy, R.layout.group_terms_privacy) {
             it.findViewById<Button>(R.id.btnOpenTerms).setOnClickListener {
-                mostrarTextoLongo(getString(R.string.terms_title), getString(R.string.terms_body))
+                mostrarTextoLongo(getString(R.string.terms_title),
+                    com.radioterapia.ai.consent.ConsentActivity.textoDoFluxoPrincipal(this, R.string.terms_body))
             }
             it.findViewById<Button>(R.id.btnOpenPrivacy).setOnClickListener {
-                mostrarTextoLongo(getString(R.string.privacy_title), getString(R.string.privacy_body))
+                mostrarTextoLongo(getString(R.string.privacy_title),
+                    com.radioterapia.ai.consent.ConsentActivity.textoDoFluxoPrincipal(this, R.string.privacy_body))
             }
         }
     }

@@ -1593,7 +1593,9 @@ class AddPhotoInTreatmentActivity : com.radioterapia.ai.BaseActivity() {
             observacoes = observacoes,
             timeOut = timeOut,
             margemImpressaoMm = config.pdfMargemMm,
-            protocoloId = toReg?.protocoloId.orEmpty())
+            protocoloId = pastaSim?.let {
+                com.radioterapia.ai.util.TimeOutStore.lerProtocolo(it, numeroSimulacao, toReg)
+            }.orEmpty())
     }
 
     private fun enviarFotoTodosDestinos(foto: File, nomeArquivo: String): List<String> {

@@ -1,5 +1,7 @@
 package com.radioterapia.ai.util
 
+import android.util.AtomicFile
+import com.radioterapia.ai.protocolo.ProtocoloStore
 import org.json.JSONObject
 import java.io.File
 
@@ -27,6 +29,7 @@ object TimeOutStore {
 
     private const val PREFIXO = ".timeout_sim"
     private const val EXTENSAO = ".json"
+    private const val PREFIXO_PROTOCOLO = ".ficha_protocolo_sim"
 
     private fun arquivo(pastaPaciente: File, numSim: Int) =
         File(pastaPaciente, nomeOculto(PREFIXO, numSim, EXTENSAO))
@@ -101,6 +104,30 @@ object TimeOutStore {
             )
         }
     } catch (_: Exception) { null }
+
+    /** A composição da ficha também existe quando a clínica usa um Time-Out próprio. */
+    internal fun lerProtocolo(pasta: File, numSim: Int, legado: Registro? = ler(pasta, numSim)): String? {
+        val arquivo = AtomicFile(File(pasta, nomeOculto(PREFIXO_PROTOCOLO, numSim, EXTENSAO)))
+        val salvo = runCatching { JSONObject(arquivo.readFully().toString(Charsets.UTF_8)).getString("id") }
+            .getOrNull()
+        return salvo?.takeIf { it.isEmpty() || ProtocoloStore.idValido(it) } ?: legado?.protocoloId
+    }
+
+    internal fun gravarProtocolo(pasta: File, numSim: Int, id: String): Boolean {
+        if (id.isNotEmpty() && !ProtocoloStore.idValido(id)) return false
+        val arquivo = AtomicFile(File(pasta, nomeOculto(PREFIXO_PROTOCOLO, numSim, EXTENSAO)))
+        return try {
+            val saida = arquivo.startWrite()
+            try {
+                saida.write(JSONObject().put("id", id).toString().toByteArray(Charsets.UTF_8))
+                arquivo.finishWrite(saida)
+            } catch (e: Exception) {
+                arquivo.failWrite(saida)
+                throw e
+            }
+            true
+        } catch (_: Exception) { false }
+    }
 
     /**
      * Grava o Time-Out. Devolve `true` se gravou (ou apagou, quando inativo).

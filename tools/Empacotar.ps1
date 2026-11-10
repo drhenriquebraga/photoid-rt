@@ -26,6 +26,9 @@
  a regra do produto e que clique custa. Se quiser o .zip mesmo assim, use
  -ComZip.
 
+ -PastaPreparacao monta a entrega e seu apelido em uma raiz local existente
+ para conferência, antes da publicação.
+
  SEM CAMINHO ABSOLUTO: o destino e montado a partir de $Destino, $Projeto e
  da versao lida do app/build.gradle.
 #>
@@ -33,7 +36,8 @@
 param(
     [switch] $PularPortao,   # so para reempacotar um APK ja validado
     [switch] $ComZip,        # gera tambem <PROJETO>_v<VERSAO>.zip
-    [switch] $ManterBuild    # nao limpa app\build ao final
+    [switch] $ManterBuild,   # nao limpa app\build ao final
+    [string] $PastaPreparacao
 )
 
 $ErrorActionPreference = 'Stop'
@@ -85,7 +89,14 @@ if (-not $RaizPorDestino.ContainsKey($Destino)) {
 # A RAIZ do destino tem que JA EXISTIR. Criar sozinho seria recriar uma
 # pasta que o ecossistema pode ter apagado de proposito, e o build iria para
 # um lugar que ninguem olha, parecendo ter dado certo.
-$raizDestino = $RaizPorDestino[$Destino]
+$raizDestino = if ($PastaPreparacao) {
+    if (-not (Test-Path -LiteralPath $PastaPreparacao -PathType Container)) {
+        Falhar 'A pasta de preparacao precisa existir.'
+    }
+    (Resolve-Path -LiteralPath $PastaPreparacao).Path
+} else {
+    $RaizPorDestino[$Destino]
+}
 if (-not (Test-Path $raizDestino)) {
     Falhar @"
 A raiz do destino nao existe: $raizDestino
@@ -278,7 +289,7 @@ Write-Host '    nenhuma chave privada no pacote'
 # ---------------------------------------------------------------- 5. destino
 Etapa 5 'Montando a pasta de versao'
 
-$pastaDestino = Join-Path (Join-Path $RaizPorDestino[$Destino] $Projeto) $versaoPasta
+$pastaDestino = Join-Path (Join-Path $raizDestino $Projeto) $versaoPasta
 Write-Host "    $pastaDestino"
 
 if (Test-Path $pastaDestino) {
@@ -498,7 +509,7 @@ if ($faltando) { Falhar "Faltou no pacote: $($faltando -join ', ')" }
 #>
 Etapa '7b' 'Atualizando o apelido de nome fixo (latest)'
 
-$pastaLatest = Join-Path (Join-Path $RaizPorDestino[$Destino] $Projeto) 'latest'
+$pastaLatest = Join-Path (Join-Path $raizDestino $Projeto) 'latest'
 if (-not (Test-Path $pastaLatest)) { New-Item -ItemType Directory -Path $pastaLatest -Force | Out-Null }
 
 $apelido = Join-Path $pastaLatest 'PhotoID_RT_LATEST.apk'

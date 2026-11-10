@@ -185,6 +185,36 @@ class MotorSyncRegrasTest {
         assertEquals("PHOTOS", m.semPrefixoPhotos("PHOTOS"))
     }
 
+    @Test
+    fun `SPEECH dentro de paciente fica reservado ao Microfone no SMB`() {
+        val smb = PerfilSync("smb", "Servidor")
+        val webdav = smb.copy(tipo = PerfilSync.Tipo.WEBDAV)
+        val speech = "PACIENTE TESTE - 001/SPEECH [2026-11-07]/SESSAO_X"
+        assertFalse(m.pastaEnviavel(smb, true, speech))
+        assertTrue(m.pastaEnviavel(webdav, true, speech))
+        assertTrue(m.pastaEnviavel(smb, false, speech))
+        assertTrue(m.pastaEnviavel(smb, true, "PACIENTE TESTE - 001/ARQUIVADAS"))
+    }
+
+    @Test
+    fun `base institucional fica reservada ao exportador na raiz SMB`() {
+        val smb = PerfilSync("smb", "Servidor")
+        assertFalse(m.pastaEnviavel(smb, false, "DATABASE", "BASE_PACIENTES.CSV"))
+        assertTrue(m.pastaEnviavel(smb, false, "DATABASE", "outra_base.csv"))
+        assertTrue(m.pastaEnviavel(smb, false, "EXPORT/DATABASE", "base_pacientes.csv"))
+        assertTrue(m.pastaEnviavel(smb.copy(tipo = PerfilSync.Tipo.SAF), false, "DATABASE", "base_pacientes.csv"))
+    }
+
+    @Test
+    fun `mudar integracao SPEECH interrompe a rodada SMB sem trocar o destino`() {
+        val antes = PerfilSync("smb", "Servidor", protocolo = "SMB3")
+        val depois = antes.copy(integracaoSpeech = true)
+        assertTrue(m.mesmoDestino(antes, depois))
+        val vigencia = m.vigencia(antes, depois)
+        assertEquals(MotorSync.Vigencia.ROTEAMENTO_TROCADO, vigencia)
+        assertFalse(m.podeMarcar(vigencia))
+    }
+
     // ---------- ordem ----------
 
     @Test

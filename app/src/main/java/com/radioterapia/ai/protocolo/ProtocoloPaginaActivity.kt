@@ -68,6 +68,7 @@ class ProtocoloPaginaActivity : BaseActivity() {
     private lateinit var store: ProtocoloStore
     private var idProtocolo = ""
     private var nomeArquivo = ""
+    private var inicial = false
 
     // Views do layout em uso. Ao girar o layout é trocado inteiro, e estas
     // passam a apontar para as do novo.
@@ -136,6 +137,7 @@ class ProtocoloPaginaActivity : BaseActivity() {
 
         idProtocolo = intent.getStringExtra(EXTRA_PROTOCOLO).orEmpty()
         nomeArquivo = intent.getStringExtra(EXTRA_ARQUIVO).orEmpty()
+        inicial = intent.getBooleanExtra(EXTRA_INICIAL, false)
         // Id e nome viram caminho em disco: fora das regras do store, a tela
         // fecha em vez de abrir arquivo de outra pasta (e pastaDe lancaria).
         if (!ProtocoloStore.idValido(idProtocolo) || !ProtocoloStore.nomeSimples(nomeArquivo)) {
@@ -151,8 +153,13 @@ class ProtocoloPaginaActivity : BaseActivity() {
         etqPadraoW = cfg.pdfEtiquetaLarguraMm.toFloat()
         etqPadraoH = cfg.pdfEtiquetaAlturaMm.toFloat()
 
-        rascunho = store.obter(idProtocolo)?.paginas?.firstOrNull { it.arquivo == nomeArquivo }
-            ?: ProtocoloStore.Pagina(nomeArquivo, etqWmm = etqPadraoW, etqHmm = etqPadraoH)
+        val protocolo = store.obter(idProtocolo)
+        val paginas = if (inicial) protocolo?.paginasIniciais else protocolo?.paginas
+        val pagina = paginas?.firstOrNull { it.arquivo == nomeArquivo }
+        if (inicial && pagina == null) {
+            finish(); return
+        }
+        rascunho = pagina ?: ProtocoloStore.Pagina(nomeArquivo, etqWmm = etqPadraoW, etqHmm = etqPadraoH)
 
         montarTela(usarColunaLateral(resources.configuration))
         edtNome.setText(rascunho.nome)
@@ -195,6 +202,7 @@ class ProtocoloPaginaActivity : BaseActivity() {
         chkEtq = findViewById(R.id.chkProtEtq)
         chkLogo = findViewById(R.id.chkProtLogo)
         chkRodape = findViewById(R.id.chkProtRodape)
+        chkRodape.visibility = if (inicial) View.GONE else View.VISIBLE
         chkMesma = findViewById(R.id.chkProtMesmaPag)
         edtW = findViewById(R.id.edtProtEtqW)
         edtH = findViewById(R.id.edtProtEtqH)
@@ -285,7 +293,7 @@ class ProtocoloPaginaActivity : BaseActivity() {
         try {
             view.etqAtiva = pos.etqAtiva
             view.logoAtivo = pos.logoAtivo
-            view.rodapeAtivo = pos.rodapeAtivo
+            view.rodapeAtivo = inicial || pos.rodapeAtivo
             view.etqXmm = pos.etqXmm; view.etqYmm = pos.etqYmm
             view.etqWmm = if (pos.etqWmm > 0f) pos.etqWmm else etqPadraoW
             view.etqHmm = if (pos.etqHmm > 0f) pos.etqHmm else etqPadraoH
@@ -553,7 +561,7 @@ class ProtocoloPaginaActivity : BaseActivity() {
     private fun salvar() {
         guardarAtual()
         val final = rascunho.copy(nome = ProtocoloStore.nomeDePagina(edtNome.text.toString()))
-        if (store.atualizarPagina(idProtocolo, final)) {
+        if (store.atualizarPagina(idProtocolo, final, inicial)) {
             setResult(Activity.RESULT_OK)
             finish()
         } else {
@@ -564,13 +572,15 @@ class ProtocoloPaginaActivity : BaseActivity() {
     companion object {
         const val EXTRA_PROTOCOLO = "prot_id"
         const val EXTRA_ARQUIVO = "prot_arq"
+        private const val EXTRA_INICIAL = "prot_inicial"
 
         fun abrir(origem: Activity,
                   launcher: androidx.activity.result.ActivityResultLauncher<Intent>,
-                  idProtocolo: String, arquivo: String) {
+                  idProtocolo: String, arquivo: String, inicial: Boolean = false) {
             launcher.launch(Intent(origem, ProtocoloPaginaActivity::class.java).apply {
                 putExtra(EXTRA_PROTOCOLO, idProtocolo)
                 putExtra(EXTRA_ARQUIVO, arquivo)
+                putExtra(EXTRA_INICIAL, inicial)
             })
         }
     }

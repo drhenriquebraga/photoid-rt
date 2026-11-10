@@ -4,6 +4,7 @@ import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
 import java.security.MessageDigest
@@ -293,22 +294,17 @@ object PacoteConfig {
 
         if (Item.PROTOCOLOS in selecao) {
             val store = com.radioterapia.ai.protocolo.ProtocoloStore(context)
-            saida.texto("protocolos.json", store.exportarJson().toString())
+            val protocolos = store.listar()
+            saida.texto("protocolos.json", store.exportarJson(protocolos).toString())
             n++
-            // Os PDFs e as miniaturas vao como arquivos, sob "protocolos/".
-            // O caminho relativo preserva a pasta por protocolo, que e o
-            // que permite dois protocolos terem arquivos de mesmo nome.
-            // Em ordem de nome: ver a GUARDA de escrever.
-            val raiz = File(context.filesDir, "protocolos")
-            var quantos = 0
-            raiz.listFiles()?.filter { it.isDirectory }?.sortedBy { it.name }?.forEach { pasta ->
-                pasta.listFiles()?.filter { it.isFile }?.sortedBy { it.name }?.forEach { arq ->
-                    saida.arquivo("protocolos/" + pasta.name + "/" + arq.name, arq)
-                    quantos++
+            // Ordem estável para o hash. A pasta por id permite repetir nomes de arquivo.
+            protocolos.sortedBy { it.id }.forEach { protocolo ->
+                store.arquivosParaPacote(protocolo).forEach { arq ->
+                    saida.arquivo("protocolos/${protocolo.id}/${arq.name}", arq)
+                    n++
                 }
             }
-            n += quantos
-            contagens.put(Item.PROTOCOLOS.chave, store.listar().size)
+            contagens.put(Item.PROTOCOLOS.chave, protocolos.size)
         }
 
         if (Item.PACIENTES in selecao) {
@@ -500,6 +496,7 @@ object PacoteConfig {
         var fotosGravadas = 0
         var importacaoAberta = false
         var senhaSmbCaduca = false
+        var protocolosImportados: JSONArray? = null
         val prefs = context.getSharedPreferences("config_radioterapia", Context.MODE_PRIVATE)
         val ed = prefs.edit()
         val chavesSelecionadas = selecao.flatMap { it.prefs }.toSet()
@@ -620,9 +617,7 @@ object PacoteConfig {
                         }
 
                         nome == "protocolos.json" && Item.PROTOCOLOS in selecao -> {
-                            val arr = JSONArray(zip.readBytes().toString(Charsets.UTF_8))
-                            val store = com.radioterapia.ai.protocolo.ProtocoloStore(context)
-                            nArq += store.importarJson(arr, modo == Modo.SOBRESCREVER)
+                            protocolosImportados = JSONArray(zip.readBytes().toString(Charsets.UTF_8))
                         }
 
                         nome.startsWith("protocolos/") && Item.PROTOCOLOS in selecao -> {
@@ -641,7 +636,10 @@ object PacoteConfig {
                             else {
                                 destino.parentFile?.mkdirs()
                                 if (modo == Modo.SOMAR && destino.exists()) pulados++
-                                else { destino.outputStream().use { zip.copyTo(it) }; nArq++ }
+                                else {
+                                    gravarArquivoDeProtocolo(zip, destino)
+                                    nArq++
+                                }
                             }
                         }
 
@@ -699,6 +697,13 @@ object PacoteConfig {
                     e = zip.nextEntry
                 }
             }
+            // A abertura só passa a apontar para os PDFs depois de recebê-los.
+            protocolosImportados?.let { arr ->
+                val store = com.radioterapia.ai.protocolo.ProtocoloStore(context)
+                val aplicados = store.importarJson(arr, modo == Modo.SOBRESCREVER)
+                nArq += aplicados
+                pulados += arr.length() - aplicados
+            }
             // A senha SMB antiga sai ANTES de o endereço novo valer: entre as
             // duas gravações, uma busca de fotos do servidor levaria a senha
             // deste aparelho ao destino que chegou no pacote.
@@ -709,6 +714,16 @@ object PacoteConfig {
             if (fotosGravadas > 0) reexaminarArquivadas(context)
         }
         return Aplicado(nPrefs, nArq, pulados)
+    }
+
+    private fun gravarArquivoDeProtocolo(entrada: InputStream, destino: File) {
+        val temporario = File.createTempFile(".protocolo_", ".tmp", destino.parentFile)
+        try {
+            temporario.outputStream().use { entrada.copyTo(it) }
+            if (!temporario.renameTo(destino)) throw IOException("Falha ao gravar PDF do protocolo")
+        } finally {
+            temporario.delete()
+        }
     }
 
     /**

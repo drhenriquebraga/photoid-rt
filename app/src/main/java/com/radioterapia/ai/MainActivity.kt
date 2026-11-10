@@ -40,6 +40,8 @@ import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
+import com.radioterapia.ai.csv.CandidatosPaciente
+import com.radioterapia.ai.csv.PatientLookup
 import com.radioterapia.ai.exif.ExifWatermark
 import com.radioterapia.ai.patient.PatientCache
 import com.radioterapia.ai.patient.SuspectNameValidator
@@ -48,10 +50,14 @@ import com.radioterapia.ai.scan.EtiquetaParser
 import com.radioterapia.ai.scan.ScanPacienteActivity
 import com.radioterapia.ai.session.SessionManager
 import com.radioterapia.ai.session.SessionManager.Category
+import com.radioterapia.ai.treatment.PatientViewerActivity
 import com.radioterapia.ai.ui.FinalizarActivity
 import com.radioterapia.ai.ui.ThumbAdapter
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -131,17 +137,40 @@ class MainActivity : BaseActivity() {
     private var flashMode: Int = ImageCapture.FLASH_MODE_OFF
 
     private lateinit var scanLauncher: ActivityResultLauncher<Intent>
+    private val identificacaoSomente get() = intent.getBooleanExtra(EXTRA_IDENTIFICAR_PACIENTE, false)
+    private val escopoIdentificacao = CoroutineScope(Dispatchers.Main + SupervisorJob())
+    private var aguardandoScan = false
+    private var rascunhoResolvido = false
+    private var etiquetaEncaminhada = false
+    private var textoEtiquetaInicial = ""
     private var modoScanAtual: String = ScanPacienteActivity.MODO_OCR
 
     // ----- Lifecycle -----
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContentView(R.layout.activity_main)
-
         config = AppConfig(this)
-        sessionManager = SessionManager(this)
         patientCache = PatientCache(this)
+        aguardandoScan = savedInstanceState?.getBoolean(ESTADO_AGUARDANDO_SCAN) == true
+        rascunhoResolvido = savedInstanceState?.getBoolean(ESTADO_RASCUNHO_RESOLVIDO) == true
+        if (identificacaoSomente) {
+            setContentView(FrameLayout(this).apply { setBackgroundColor(getColor(R.color.bg_main)) })
+            configurarScanLauncher()
+            etiquetaPendente = etiquetaDoCache(this,
+                savedInstanceState?.getString(EXTRA_ETIQUETA_CONFIRMADA).orEmpty())
+            textoEtiquetaInicial = savedInstanceState?.getString(EXTRA_TEXTO_ETIQUETA_CONFIRMADA).orEmpty()
+            if (!aguardandoScan) window.decorView.post {
+                if (!isFinishing) {
+                    if (etiquetaPendente != null || textoEtiquetaInicial.isNotEmpty()) {
+                        procurarCandidatosDaEtiqueta(textoEtiquetaInicial)
+                    } else abrirDialogIdentificarPaciente()
+                }
+            }
+            return
+        }
+
+        setContentView(R.layout.activity_main)
+        sessionManager = SessionManager(this)
 
         registrarVoltar()
         verificarAcessoArmazenamento()
@@ -199,7 +228,7 @@ class MainActivity : BaseActivity() {
             // nome, a busca escolhe entre homônimas o registro mais completo; a
             // data da outra iria para a ficha impressa e, na finalização, para o
             // cadastro deste. Sem registro que sirva, fica em branco.
-            if (nascReusar.isBlank()) {
+            if (nascReusar.isBlank() && !intent.getBooleanExtra(EXTRA_PACIENTE_CONFIRMADO, false)) {
                 nascReusar = patientCache.obterDadosPaciente(pacienteReusar, prontReusar)
                     ?.takeIf { d ->
                         com.radioterapia.ai.treatment.TreatmentPhotoFetcher.cadastroServeAoPaciente(
@@ -213,7 +242,7 @@ class MainActivity : BaseActivity() {
                 // é a que saiu deste reuso (ou o rascunho que o técnico escolheu
                 // continuar). Refazer o reuso perguntaria pelo rascunho que ele
                 // mesmo criou.
-                savedInstanceState != null && sessionManager.temRascunho() -> restaurarRascunho()
+                rascunhoResolvido && sessionManager.temRascunho() -> restaurarRascunho()
                 sessionManager.temRascunho() -> txtPacienteAtivo.post {
                     perguntarRascunhoAntesDoReuso(pacienteReusar, prontReusar, nascReusar)
                 }
@@ -235,6 +264,7 @@ class MainActivity : BaseActivity() {
 
     override fun onResume() {
         super.onResume()
+        if (identificacaoSomente) return
         atualizarStatusUI()
         atualizarCategoriaUI()
         com.radioterapia.ai.util.StorageLocal.garantirEstrutura(this)
@@ -248,6 +278,16 @@ class MainActivity : BaseActivity() {
     }
 
     override fun onSupportNavigateUp(): Boolean { voltarParaLanding(); return true }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean(ESTADO_AGUARDANDO_SCAN, aguardandoScan)
+        outState.putBoolean(ESTADO_RASCUNHO_RESOLVIDO, rascunhoResolvido)
+        if (identificacaoSomente && !etiquetaEncaminhada) {
+            outState.putString(EXTRA_ETIQUETA_CONFIRMADA, etiquetaPendente?.absolutePath)
+            outState.putString(EXTRA_TEXTO_ETIQUETA_CONFIRMADA, textoEtiquetaInicial)
+        }
+    }
 
     /**
      * Botão "voltar" do sistema pelo OnBackPressedDispatcher.
@@ -718,6 +758,7 @@ class MainActivity : BaseActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        if (identificacaoSomente) return
         setIntent(intent)
         tratarContinuarSimulacao(intent)
     }
@@ -790,11 +831,13 @@ class MainActivity : BaseActivity() {
      *  copiado e a captura segue do zero. */
     private fun copiarBaseDaSimulacaoAnterior(nome: String, prontuario: String) {
         if (sessionManager.quantidadeCategoria(Category.FACE) > 0) return  // já copiado
-        CoroutineScope(Dispatchers.Main).launch {
+        val idSessao = sessionManager.idSimulacao
+        val identidadeConfirmada = intent.getBooleanExtra(EXTRA_PACIENTE_CONFIRMADO, false)
+        escopoIdentificacao.launch {
             try {
                 val sim = withContext(Dispatchers.IO) {
                     val sims = com.radioterapia.ai.treatment.TreatmentPhotoFetcher(this@MainActivity)
-                        .buscarSimulacoes(nome, prontuario)
+                        .buscarSimulacoes(nome, prontuario, identidadeConfirmada)
                     // Sem prontuário e com outro registro do mesmo nome no
                     // cadastro, nem a única pasta do tablet é com certeza a dele.
                     val homonimos = prontuario.isBlank() && patientCache.temHomonimos(nome)
@@ -805,16 +848,24 @@ class MainActivity : BaseActivity() {
                         sims.filter { it.nomePastaCompleto == p }.maxByOrNull { it.timestampPrincipal }
                     }
                 } ?: return@launch
+                if (sessionManager.idSimulacao != idSessao || sessionManager.nomePaciente != nome ||
+                    sessionManager.prontuario != prontuario || isFinishing) return@launch
                 var copiou = false
                 withContext(Dispatchers.IO) {
-                    sim.rosto?.let { sessionManager.adicionarCopiando(it.arquivoLocal, Category.FACE); copiou = true }
-                    sim.etiqueta?.let { sessionManager.adicionarCopiando(it.arquivoLocal, Category.LABEL); copiou = true }
+                    if (!sessionManager.temFotoRosto()) sim.rosto?.let {
+                        copiou = sessionManager.adicionarCopiando(it.arquivoLocal, Category.FACE) != null
+                    }
+                    if (!sessionManager.temFotoEtiqueta()) sim.etiqueta?.let {
+                        copiou = (sessionManager.adicionarCopiando(it.arquivoLocal, Category.LABEL) != null) || copiou
+                    }
                 }
                 if (copiou) {
                     selecionarCategoria(Category.POSITIONING)
                     atualizarStatusUI(); atualizarCategoriaUI()
                     Toast.makeText(this@MainActivity, R.string.reuse_prev_photos_ok, Toast.LENGTH_LONG).show()
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (_: Exception) { /* sem simulação anterior legível: segue normal */ }
         }
     }
@@ -825,13 +876,16 @@ class MainActivity : BaseActivity() {
      * [perguntarRascunhoAntesDoReuso].
      */
     private fun iniciarReuso(nome: String, prontuario: String, nascimento: String) {
-        sessionManager.idSimulacao = UUID.randomUUID().toString().take(8)
-        sessionManager.marcarInicio()
-        atualizarCategoriaUI()
-        atualizarStatusUI()
         txtPacienteAtivo.post {
-            finalizarIdentificacao(nome, prontuario, nascimento)
-            copiarBaseDaSimulacaoAnterior(nome, prontuario)
+            if (isFinishing || isDestroyed) return@post
+            val veioDoMenu = intent.getBooleanExtra(EXTRA_PACIENTE_CONFIRMADO, false)
+            if (veioDoMenu) etiquetaPendente = etiquetaDoCache(this,
+                intent.getStringExtra(EXTRA_ETIQUETA_CONFIRMADA).orEmpty())
+            finalizarIdentificacao(nome, prontuario, nascimento) {
+                if (veioDoMenu) sessionManager.textoEtiquetaOcr =
+                    intent.getStringExtra(EXTRA_TEXTO_ETIQUETA_CONFIRMADA).orEmpty().take(MAX_TEXTO_ETIQUETA)
+                copiarBaseDaSimulacaoAnterior(nome, prontuario)
+            }
         }
     }
 
@@ -862,10 +916,16 @@ class MainActivity : BaseActivity() {
                 .setMessage(resumo + "\n\n" + getString(R.string.confirm_discard_draft))
                 .setCancelable(false)
                 .setPositiveButton(R.string.discard_draft) { _, _ ->
-                    sessionManager.limparSessao()
-                    iniciarReuso(nome, prontuario, nascimento)
+                    if (sessionManager.limparSessao()) iniciarReuso(nome, prontuario, nascimento)
+                    else {
+                        Toast.makeText(this, R.string.error, Toast.LENGTH_LONG).show()
+                        finish()
+                    }
                 }
-                .setNegativeButton(R.string.continue_draft) { _, _ -> restaurarRascunho() },
+                .setNegativeButton(R.string.continue_draft) { _, _ ->
+                    rascunhoResolvido = true
+                    restaurarRascunho()
+                },
             destrutivo = android.content.DialogInterface.BUTTON_POSITIVE,
             seguro = android.content.DialogInterface.BUTTON_NEGATIVE)
     }
@@ -1147,10 +1207,11 @@ class MainActivity : BaseActivity() {
             }
         }
         scanLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+            aguardandoScan = false
             if (result.resultCode != Activity.RESULT_OK) {
                 // Scan cancelado: se ainda não há paciente, reabre o seletor de modo
                 // (em vez de deixar a câmera aberta sem paciente identificado).
-                if (sessionManager.nomePaciente.isBlank()) abrirDialogIdentificarPaciente()
+                if (identificacaoSomente || sessionManager.nomePaciente.isBlank()) abrirDialogIdentificarPaciente()
                 return@registerForActivityResult
             }
             val data = result.data ?: return@registerForActivityResult
@@ -1171,7 +1232,9 @@ class MainActivity : BaseActivity() {
         // nos dois casos, uma etiqueta lida antes não pertence ao que vem
         // agora. Só solta a referência: o arquivo ficou onde o scanner o pôs e
         // nunca chegou à pasta do paciente. Ver etiquetaPendente.
+        if (identificacaoSomente) etiquetaPendente?.delete()
         etiquetaPendente = null
+        textoEtiquetaInicial = ""
 
         val view = LayoutInflater.from(this).inflate(R.layout.dialog_modo_paciente, null)
         val dialog = AlertDialog.Builder(this).setView(view).setCancelable(true).create()
@@ -1180,7 +1243,7 @@ class MainActivity : BaseActivity() {
         // identificado paciente, volta pra tela anterior em vez de ficar numa
         // câmera sem paciente.
         dialog.setOnCancelListener {
-            if (sessionManager.nomePaciente.isBlank()) voltarParaLanding()
+            if (identificacaoSomente || sessionManager.nomePaciente.isBlank()) voltarParaLanding()
         }
 
         view.findViewById<Button>(R.id.btnModoDigitar).setOnClickListener {
@@ -1188,6 +1251,7 @@ class MainActivity : BaseActivity() {
         }
         view.findViewById<Button>(R.id.btnModoOcr).setOnClickListener {
             dialog.dismiss(); modoScanAtual = ScanPacienteActivity.MODO_OCR
+            aguardandoScan = true
             scanLauncher.launch(Intent(this, ScanPacienteActivity::class.java).apply {
                 putExtra(ScanPacienteActivity.EXTRA_MODO, ScanPacienteActivity.MODO_OCR)
             })
@@ -1202,7 +1266,7 @@ class MainActivity : BaseActivity() {
      * recusar, o app ainda funciona salvando na pasta interna do app.
      */
     private fun verificarAcessoArmazenamento() {
-        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.R) {
+        if (BuildConfig.CONSULTA_VOZ || android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.R) {
             com.radioterapia.ai.util.StorageLocal.garantirEstrutura(this); return
         }
         if (android.os.Environment.isExternalStorageManager()) {
@@ -1305,8 +1369,7 @@ class MainActivity : BaseActivity() {
                             }
                             dismiss()
                             confirmarSeNomeSuspeito(nome) { c ->
-                                finalizarIdentificacao(c, pront, nasc)
-                                patientCache.atualizarSexoMedico(c, sexoSel, "", pront)
+                                finalizarIdentificacao(c, pront, nasc, sexoSel)
                             }
                         }
                     }
@@ -1337,6 +1400,12 @@ class MainActivity : BaseActivity() {
     private var etiquetaPendente: File? = null
 
     private fun processarOcr(textoOcr: String, imagemPath: String) {
+        if (identificacaoSomente) {
+            etiquetaPendente = etiquetaDoCache(this, imagemPath)
+            textoEtiquetaInicial = textoOcr.take(MAX_TEXTO_ETIQUETA)
+            procurarCandidatosDaEtiqueta(textoOcr)
+            return
+        }
         // A etiqueta fica PENDENTE até haver paciente confirmado. Ver etiquetaPendente.
         if (imagemPath.isNotEmpty()) {
             val arq = File(imagemPath)
@@ -1374,11 +1443,87 @@ class MainActivity : BaseActivity() {
         confirmarOcrManual(textoOcr, imagemPath)
     }
 
+    private fun procurarCandidatosDaEtiqueta(textoOcr: String) {
+        val etiqueta = CandidatosPaciente.Identidade(EtiquetaParser.extrairNome(textoOcr),
+            EtiquetaParser.extrairDataNascimento(textoOcr), EtiquetaParser.extrairProntuario(textoOcr))
+        escopoIdentificacao.launch {
+            val candidatos = try {
+                withContext(Dispatchers.IO) { PatientLookup(this@MainActivity).buscarCandidatos(etiqueta) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                emptyList()
+            }
+            if (isFinishing || isDestroyed) return@launch
+            if (candidatos.isEmpty()) confirmarOcrManual(textoOcr, etiquetaPendente?.absolutePath.orEmpty())
+            else mostrarCandidatosDaEtiqueta(textoOcr, etiqueta, candidatos)
+        }
+    }
+
+    private fun mostrarCandidatosDaEtiqueta(textoOcr: String, etiqueta: CandidatosPaciente.Identidade,
+                                            candidatos: List<CandidatosPaciente.Candidato>) {
+        val itens = candidatos.map { candidato ->
+            dadosDeIdentidade(candidato.identidade) + "\n" + getString(R.string.patient_match_fields,
+                candidato.coincide.joinToString(" · ") { campo -> getString(when (campo) {
+                    CandidatosPaciente.Campo.NOME -> R.string.full_name
+                    CandidatosPaciente.Campo.NASCIMENTO -> R.string.birth_date_label
+                    CandidatosPaciente.Campo.PRONTUARIO -> R.string.record_label
+                }) })
+        }
+        AlertDialog.Builder(this)
+            .setTitle(R.string.patient_matches_found)
+            .setItems(itens.toTypedArray()) { _, posicao ->
+                val escolha = candidatos[posicao].identidade
+                val confirmar = {
+                    if (escolha.prontuario.isBlank() || escolha.nome.isBlank()) {
+                        confirmarOcrManual(textoOcr, etiquetaPendente?.absolutePath.orEmpty(), escolha)
+                    } else finalizarIdentificacao(escolha.nome, escolha.prontuario, escolha.nascimento)
+                }
+                if (CandidatosPaciente.divergencias(etiqueta, escolha).isEmpty()) confirmar()
+                else AlertDialog.Builder(this)
+                    .setTitle(R.string.confirm_etiqueta_title)
+                    .setMessage(getString(R.string.patient_match_review) + "\n\n" +
+                        getString(R.string.patient_match_label_read) + "\n" + dadosDeIdentidade(etiqueta) + "\n\n" +
+                        getString(R.string.patient_match_label_selected) + "\n" + dadosDeIdentidade(escolha))
+                    .setPositiveButton(R.string.confirm) { _, _ -> confirmar() }
+                    .setNegativeButton(R.string.back) { _, _ -> mostrarCandidatosDaEtiqueta(textoOcr, etiqueta, candidatos) }
+                    .setOnCancelListener { mostrarCandidatosDaEtiqueta(textoOcr, etiqueta, candidatos) }
+                    .show()
+            }
+            .setPositiveButton(R.string.patient_match_none_of_these) { _, _ ->
+                confirmarOcrManual(textoOcr, etiquetaPendente?.absolutePath.orEmpty())
+            }
+            .setNegativeButton(R.string.back) { _, _ -> abrirDialogIdentificarPaciente() }
+            .setOnCancelListener { abrirDialogIdentificarPaciente() }
+            .show()
+    }
+
+    private fun dadosDeIdentidade(identidade: CandidatosPaciente.Identidade): String = buildList {
+        if (identidade.nome.isNotBlank()) add(identidade.nome)
+        if (identidade.nascimento.isNotBlank()) add(getString(R.string.patient_birth, identidade.nascimento))
+        if (identidade.prontuario.isNotBlank()) add(getString(R.string.patient_record, identidade.prontuario))
+    }.joinToString("\n")
+
+    private fun abrirMenuPaciente(nome: String, prontuario: String, nascimento: String) {
+        val destino = Intent(this, PatientViewerActivity::class.java).apply {
+            putExtra(PatientViewerActivity.EXTRA_NOME, nome)
+            putExtra(PatientViewerActivity.EXTRA_PRONTUARIO, prontuario)
+            putExtra(PatientViewerActivity.EXTRA_NASCIMENTO, nascimento)
+            putExtra(EXTRA_PACIENTE_CONFIRMADO, true)
+            etiquetaPendente?.let { putExtra(EXTRA_ETIQUETA_CONFIRMADA, it.absolutePath) }
+            putExtra(EXTRA_TEXTO_ETIQUETA_CONFIRMADA, textoEtiquetaInicial)
+        }
+        etiquetaEncaminhada = true
+        startActivity(destino)
+        finish()
+    }
+
     /** Fluxo manual de confirmação OCR (quando CSV não ajudou ou não foi configurado). */
-    private fun confirmarOcrManual(textoOcr: String, imagemPath: String) {
-        val nomeSugerido = EtiquetaParser.extrairNome(textoOcr)
-        val nascSugerida = EtiquetaParser.extrairDataNascimento(textoOcr)
-        val prontSugerido = EtiquetaParser.extrairProntuario(textoOcr)
+    private fun confirmarOcrManual(textoOcr: String, imagemPath: String,
+                                   escolhido: CandidatosPaciente.Identidade? = null) {
+        val nomeSugerido = escolhido?.nome?.takeIf { it.isNotBlank() } ?: EtiquetaParser.extrairNome(textoOcr)
+        val nascSugerida = escolhido?.nascimento?.takeIf { it.isNotBlank() } ?: EtiquetaParser.extrairDataNascimento(textoOcr)
+        val prontSugerido = escolhido?.prontuario?.takeIf { it.isNotBlank() } ?: EtiquetaParser.extrairProntuario(textoOcr)
 
         val view = LayoutInflater.from(this).inflate(R.layout.dialog_confirmar_etiqueta, null)
 
@@ -1529,8 +1674,7 @@ class MainActivity : BaseActivity() {
 
                         dismiss()
                         confirmarSeNomeSuspeito(nome) { c ->
-                            finalizarIdentificacao(c, pront, nasc)
-                            patientCache.atualizarSexoMedico(c, sexo, "", pront)
+                            finalizarIdentificacao(c, pront, nasc, sexo)
                         }
                     }
                 }
@@ -1860,8 +2004,15 @@ class MainActivity : BaseActivity() {
      * A resposta acordada neste projeto para campo em branco foi instrução e
      * treinamento, não obrigatoriedade — vale igual aqui.
      */
-    private fun finalizarIdentificacao(nome: String, prontuario: String, nascimento: String) {
-        val outroDono = if (prontuario.isNotBlank()) {
+    private fun finalizarIdentificacao(nome: String, prontuario: String, nascimento: String, sexo: String = "",
+                                        aposConfirmacao: () -> Unit = {}) {
+        val concluir = {
+            if (identificacaoSomente) {
+                if (sexo.isNotBlank()) patientCache.cadastrarSeAusente(nome, prontuario, nascimento, sexo)
+                abrirMenuPaciente(nome, prontuario, nascimento)
+            } else aplicarIdentificacao(nome, prontuario, nascimento, sexo, aposConfirmacao)
+        }
+        val outroDono = if (prontuario.isNotBlank() && !intent.getBooleanExtra(EXTRA_PACIENTE_CONFIRMADO, false)) {
             try { patientCache.outroPacienteComProntuario(prontuario, nome) }
             catch (_: Exception) { null }
         } else null
@@ -1870,9 +2021,7 @@ class MainActivity : BaseActivity() {
             AlertDialog.Builder(this)
                 .setTitle(R.string.warning)
                 .setMessage(getString(R.string.pront_em_uso, prontuario, outroDono))
-                .setPositiveButton(R.string.proceed_anyway) { _, _ ->
-                    aplicarIdentificacao(nome, prontuario, nascimento)
-                }
+                .setPositiveButton(R.string.proceed_anyway) { _, _ -> concluir() }
                 .setNegativeButton(R.string.back) { _, _ ->
                     abrirDialogIdentificarPaciente()
                 }
@@ -1880,52 +2029,47 @@ class MainActivity : BaseActivity() {
                 .show()
             return
         }
-        aplicarIdentificacao(nome, prontuario, nascimento)
+        concluir()
     }
 
-    private fun aplicarIdentificacao(nome: String, prontuario: String, nascimento: String) {
-        sessionManager.nomePaciente = nome
-        if (prontuario.isNotBlank()) sessionManager.prontuario = prontuario
-        if (nascimento.isNotBlank()) sessionManager.dataNascimento = nascimento
-        sessionManager.marcarInicio()
-
-        // AGORA a etiqueta entra na sessão: há paciente, e ele foi confirmado
-        // campo a campo. Ver etiquetaPendente.
-        etiquetaPendente?.let { arq ->
-            if (arq.exists()) sessionManager.adicionarFoto(arq, Category.LABEL)
-            etiquetaPendente = null
+    private fun aplicarIdentificacao(nome: String, prontuario: String, nascimento: String, sexo: String,
+                                     aposConfirmacao: () -> Unit) {
+        val ant = if (intent.getBooleanExtra(EXTRA_PACIENTE_CONFIRMADO, false)) {
+            patientCache.dadosDaIdentidade(nome, prontuario)?.simulacoes ?: 0
+        } else patientCache.obterContagemSimulacoes(nome, prontuario)
+        val concluir = {
+            if (sessionManager.idSimulacao.isBlank()) sessionManager.idSimulacao = UUID.randomUUID().toString().take(8)
+            sessionManager.nomePaciente = nome
+            sessionManager.prontuario = prontuario
+            sessionManager.dataNascimento = nascimento
+            sessionManager.marcarInicio()
+            rascunhoResolvido = true
+            if (sexo.isNotBlank()) patientCache.atualizarSexoMedico(nome, sexo, "", prontuario)
+            etiquetaPendente?.let { arq ->
+                if (arq.exists()) sessionManager.adicionarFoto(arq, Category.LABEL)
+                etiquetaPendente = null
+            }
+            atualizarBannerPaciente(nome, ant + 1)
+            atualizarStatusUI()
+            atualizarCategoriaUI()
+            aposConfirmacao()
         }
-
-        val ant = patientCache.obterContagemSimulacoes(nome, sessionManager.prontuario)
-        val numAtual = ant + 1
-        atualizarBannerPaciente(nome, numAtual)
-        atualizarCategoriaUI()
-
-        if (ant > 0) {
-            val msg = StringBuilder()
-            msg.append(getString(R.string.resim_existing, ant)).append("\n\n")
-            msg.append(getString(R.string.resim_will_be, ant)).append("\n\n")
-            msg.append(getString(R.string.resimulation_reasons))
-            msg.append("\n\n" + getString(R.string.resim_confirm))
-            AlertDialog.Builder(this).setTitle(R.string.resimulation_warning).setMessage(msg.toString())
-                .setCancelable(false)
-                .setPositiveButton(R.string.same_patient, null)
-                .setNeutralButton(R.string.cancel) { _, _ ->
-                    // Aborta a resimulação: limpa a sessão recém-criada e volta
-                    // à tela anterior sem nenhuma edição.
-                    sessionManager.nomePaciente = ""
-                    sessionManager.prontuario = ""
-                    sessionManager.dataNascimento = ""
+        if (ant == 0) {
+            concluir()
+            return
+        }
+        val msg = listOf(getString(R.string.resim_existing, ant), getString(R.string.resim_will_be, ant),
+            getString(R.string.resimulation_reasons), getString(R.string.resim_confirm)).joinToString("\n\n")
+        AlertDialog.Builder(this).setTitle(R.string.resimulation_warning).setMessage(msg)
+            .setCancelable(false)
+            .setPositiveButton(R.string.same_patient) { _, _ -> concluir() }
+            .setNeutralButton(R.string.cancel) { _, _ -> finish() }
+            .setNegativeButton(R.string.not_same_patient) { _, _ ->
+                if (intent.getBooleanExtra(EXTRA_PACIENTE_CONFIRMADO, false)) {
+                    startActivity(Intent(this, MainActivity::class.java).putExtra(EXTRA_IDENTIFICAR_PACIENTE, true))
                     finish()
-                }
-                .setNegativeButton(R.string.not_same_patient) { _, _ ->
-                    sessionManager.nomePaciente = ""
-                    sessionManager.prontuario = ""
-                    sessionManager.dataNascimento = ""
-                    txtPacienteAtivo.visibility = View.GONE
-                    abrirDialogIdentificarPaciente()
-                }.show()
-        }
+                } else abrirDialogIdentificarPaciente()
+            }.show()
     }
 
     /**
@@ -2058,6 +2202,7 @@ class MainActivity : BaseActivity() {
      */
     override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
         super.onConfigurationChanged(newConfig)
+        if (identificacaoSomente) return
         aplicarProporcaoDaMoldura()
         imageCapture?.targetRotation = rotacaoAtualDoDisplay()
     }
@@ -2468,6 +2613,10 @@ class MainActivity : BaseActivity() {
     // ============= VOLTAR =============
 
     private fun voltarParaLanding() {
+        if (identificacaoSomente) {
+            finish()
+            return
+        }
         if (sessionManager.temFotos() || sessionManager.nomePaciente.isNotBlank()) {
             AlertDialog.Builder(this)
                 .setTitle(getString(R.string.hc_back))
@@ -2552,16 +2701,37 @@ class MainActivity : BaseActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
-        cameraExecutor.shutdown()
+        escopoIdentificacao.cancel()
+        if (::cameraExecutor.isInitialized) cameraExecutor.shutdown()
+        if (identificacaoSomente && !isChangingConfigurations && !etiquetaEncaminhada) etiquetaPendente?.delete()
         shutterSound.release()
         arquivoTemporario?.delete()
     }
 
     companion object {
         const val EXTRA_CONTINUAR_SIMULACAO = "continuar_simulacao"
+        const val EXTRA_IDENTIFICAR_PACIENTE = "identificar_paciente"
+        internal const val EXTRA_PACIENTE_CONFIRMADO = "paciente_confirmado"
+        internal const val EXTRA_ETIQUETA_CONFIRMADA = "etiqueta_confirmada"
+        internal const val EXTRA_TEXTO_ETIQUETA_CONFIRMADA = "texto_etiqueta_confirmada"
+        private const val ESTADO_AGUARDANDO_SCAN = "aguardando_scan"
+        private const val ESTADO_RASCUNHO_RESOLVIDO = "rascunho_resolvido"
+        private const val MAX_TEXTO_ETIQUETA = 32_768
+        private val nomeScan = Regex("(?:scan|etq_scan)_[0-9]+\\.jpg")
+
+        internal fun etiquetaDoCache(context: Context, caminho: String): File? {
+            if (caminho.isBlank()) return null
+            return try {
+                File(caminho).canonicalFile.takeIf {
+                    it.parentFile == context.cacheDir.canonicalFile && nomeScan.matches(it.name) && it.isFile
+                }
+            } catch (_: Exception) { null }
+        }
         private const val REQUEST_CODE_PERMISSIONS = 10
         private val REQUIRED_PERMISSIONS = mutableListOf(Manifest.permission.CAMERA).apply {
-            if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P) add(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+            if (!BuildConfig.CONSULTA_VOZ && Build.VERSION.SDK_INT <= Build.VERSION_CODES.P) {
+                add(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+            }
         }.toTypedArray()
     }
 }

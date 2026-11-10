@@ -57,7 +57,7 @@ internal object TipografiaRubricario {
     }
 
     /**
-     * O corpo da folha: o maior, em passos de 0,25 pt, em que todos os [nomes]
+     * O corpo da folha: o maior, entre o piso e [corpoMax], em passos de 0,25 pt, em que todos os [nomes]
      * cabem em [larguraNome] e todos os [registros] em [larguraRegistro], cada
      * um em até [MAX_LINHAS] linhas. Se nem o piso comporta algum, o piso.
      */
@@ -65,8 +65,9 @@ internal object TipografiaRubricario {
         nomes: List<String>, larguraNome: Float,
         registros: List<String>, larguraRegistro: Float,
         medir: (String, Float) -> Float,
+        corpoMax: Float = CORPO_MAX,
     ): Float {
-        var corpo = CORPO_MAX
+        var corpo = corpoMax
         while (corpo >= CORPO_MIN) {
             val c = corpo
             val cabe = nomes.all { quebrar(it, larguraNome, { t -> medir(t, c) }) != null } &&

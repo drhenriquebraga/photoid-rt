@@ -5,16 +5,27 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
+import android.graphics.Shader
 import android.graphics.Typeface
 import android.graphics.pdf.PdfDocument
 import androidx.exifinterface.media.ExifInterface
 import com.radioterapia.ai.R
 import com.radioterapia.ai.branding.LogoManager
+import com.radioterapia.ai.protocolo.ModeloFichaInicial
+import com.radioterapia.ai.protocolo.ModeloFichaInicial.Companion.TIPO_FOTOS
+import com.radioterapia.ai.protocolo.ModeloFichaInicial.Companion.TIPO_RUBRICARIO
+import com.radioterapia.ai.protocolo.ModeloFichaInicial.Companion.TIPO_TIMEOUT
+import com.radioterapia.ai.protocolo.ProtocoloRenderer
+import com.radioterapia.ai.protocolo.ProtocoloStore
+import com.radioterapia.ai.protocolo.ProtocoloStore.Posicao
+import com.radioterapia.ai.rubricario.RubricarioStore
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -182,8 +193,8 @@ object PdfBuilder {
      *  igualar um ao outro mudaria uma folha que ninguem pediu para mexer. */
     private var txtRegistro = "REGISTRO"
     private var txtDataSim = "DATA DA SIMULAÇÃO:"
-    private var txtTitulo1 = "FOTOS DE"
-    private var txtTitulo2 = "POSICIONAMENTO"
+    private var txtTitulo1 = "Fotos de"
+    private var txtTitulo2 = "posicionamento"
     private var txtNovaSim = "NOVA SIMULAÇÃO"
     private var txtObservacoes = "Observações"
     private var txtRosto = "Rosto"
@@ -225,7 +236,7 @@ object PdfBuilder {
     private var txtNao = "Não"
     private var txtFichaAcessorios = "FICHA DE ACESSORIOS"
     private var txtPagina = "Página %1\$d"
-    private var txtRubTitulo = "RUBRICÁRIO"
+    private var txtRubTitulo = "Rubricário"
     private var txtRubSubtitulo = "RADIOTERAPIA"
     private var txtRubNomePaciente = "Nome:"
     private var txtRubColRubrica = "Rubrica"
@@ -347,6 +358,7 @@ object PdfBuilder {
         val protocoloId: String = ""
     )
 
+    @Synchronized
     fun gerarFolhaPosicionamento(
         context: Context,
         dados: DadosCabecalho,
@@ -389,15 +401,10 @@ object PdfBuilder {
             com.radioterapia.ai.rubricario.RubricarioStore.ID_PADRAO
         }
 
-        val equipe = if (!cfgRub.rubricarioAtivo) emptyList() else {
-            val ordem = cfgRub.rubricarioCargos.split("\n").map { it.trim() }
-                .filter { it.isNotBlank() }
-                .map { com.radioterapia.ai.rubricario.RubricarioStore.separarCargo(it).first }
-            com.radioterapia.ai.rubricario.RubricarioStore(context).porCargo(ordem, idBloco)
-        }
-        val registros = cfgRub.rubricarioCargos.split("\n").map { it.trim() }
-            .filter { it.isNotBlank() }
-            .associate { com.radioterapia.ai.rubricario.RubricarioStore.separarCargo(it) }
+        val cargos = cargosRubricario(cfgRub)
+        val equipe = if (!cfgRub.rubricarioAtivo && !modeloExigeTimeOut(context, protocoloId)) emptyList()
+            else RubricarioStore(context).porCargo(cargos.map { it.first }, idBloco)
+        val registros = cargos.toMap()
 
         val item = ItemLote(dados, fotos, rotulos, landscape,
             etiquetaLarguraMm, etiquetaAlturaMm, observacoes, timeOut, margemImpressaoMm,
@@ -419,6 +426,16 @@ object PdfBuilder {
         }
     }
 
+    /** Os painéis imprimem Time-out mesmo com a preferência legada desligada. */
+    fun modeloExigeTimeOut(context: Context, protocoloId: String): Boolean =
+        protocoloId.isNotBlank() && runCatching {
+            ProtocoloStore(context).obter(protocoloId)?.modeloInicial?.ajustavel == true
+        }.getOrDefault(false)
+
+    private fun cargosRubricario(cfg: com.radioterapia.ai.AppConfig): List<Pair<String, String>> =
+        cfg.rubricarioCargos.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }
+            .map { RubricarioStore.separarCargo(it) }.toList()
+
     /**
      * LOTE AGRUPADO — várias simulações num único PDF, desenhadas pela mesma
      * rotina da ficha individual. O resultado é um PDF de verdade: texto
@@ -436,6 +453,7 @@ object PdfBuilder {
      * simulação começa em posição ímpar, com uma página em branco antes quando
      * preciso (ver [precisaPaginaSeparadora]). Em simplex nada muda.
      */
+    @Synchronized
     fun gerarLoteAgrupado(context: Context, itens: List<ItemLote>, arquivoSaida: File): File? {
         if (itens.isEmpty()) return null
         val doc = PdfDocument()
@@ -456,6 +474,9 @@ object PdfBuilder {
                         acrescentarPaginaEmBranco(doc)
                     if (desenharSimulacao(doc, context, item, logo)) algumVerso = true
                     desenhadas++
+                } catch (_: IOException) {
+                    // Um PDF inicial incompleto não pode sair no meio do lote.
+                    return null
                 } catch (_: Exception) {
                     // Uma simulação com foto corrompida não derruba o lote inteiro.
                 }
@@ -491,9 +512,40 @@ object PdfBuilder {
         this.etiqAltPt = (item.etiquetaAlturaMm * MM_TO_PT)
         this.observacoesTexto = item.observacoes.trim()
         // Margem extra além da base (~10 mm). Config manda o total em mm.
-        val extra = ((item.margemImpressaoMm - 10).coerceIn(0, 40)) * MM_TO_PT
+        val extra = margemExtra(item.margemImpressaoMm)
         if (item.landscape) { margemExtraTopoPt = extra; margemExtraEsqPt = 0f }
         else { margemExtraEsqPt = extra; margemExtraTopoPt = 0f }
+
+        if (item.protocoloId.isNotBlank()) {
+            val store = ProtocoloStore(context)
+            val protocolo = runCatching { store.obter(item.protocoloId) }.getOrNull()
+            if (protocolo != null && protocolo.modeloInicial != ModeloFichaInicial.PADRAO) {
+                val antes = doc.pages.size
+                val iniciaisComVerso = when (protocolo.modeloInicial) {
+                    ModeloFichaInicial.NENHUM -> false
+                    ModeloFichaInicial.PDF_PROPRIO -> {
+                        if (protocolo.paginasIniciais.isEmpty()) {
+                            throw IOException(context.getString(R.string.pdf_ficha_sem_paginas))
+                        }
+                        ProtocoloRenderer.desenharIniciais(doc, context, protocolo, logo,
+                            desenharEtiqueta = { cv, r ->
+                                desenharEtiquetaVirtual(cv, r, item.dados, fundoBranco = true)
+                            },
+                            rodape = { cv, n, w, h -> desenharRodape(cv, n, item.dados.nomeClinica, w, h) })
+                        paginasTemVerso(store, protocolo, protocolo.paginasIniciais)
+                    }
+                    else -> {
+                        desenharModeloInicial(doc, context, item, logo, protocolo)
+                        false
+                    }
+                }
+                val finaisComVerso = desenharAnexos(doc, context, item.dados, logo, store, protocolo)
+                if (doc.pages.size == antes) {
+                    throw IOException(context.getString(R.string.pdf_ficha_sem_paginas))
+                }
+                return iniciaisComVerso || finaisComVerso
+            }
+        }
 
         headerHAtual = calcularHeaderH()
         // OBSERVAÇÕES: o corpo é escolhido UMA vez por simulação, olhando todas
@@ -532,6 +584,8 @@ object PdfBuilder {
         }
         val dados = item.dados
         val totalPaginas = ((fotos.size - 1) / FOTOS_POR_PAGINA + 1).coerceAtLeast(1)
+        val fonteFotos = fonteAntonPara(carregarFonteAnton(context), "$txtTitulo1 $txtTitulo2")
+            ?: Typeface.DEFAULT_BOLD
 
         // PRIMEIRA página desta simulação: TIME-OUT (quando configurado)
         if (item.timeOut != null) {
@@ -551,7 +605,7 @@ object PdfBuilder {
             val salvo = canvas.save()
             canvas.translate(margemExtraEsqPt, margemExtraTopoPt)
 
-            desenharCabecalhoCompleto(canvas, dados, logo)
+            desenharCabecalhoCompleto(canvas, dados, logo, fonteTitulo = fonteFotos)
 
             if (obsBandHeight > 0f) {
                 // ABAIXO da divisória, que agora fica em +FOLGA_DIVISORIA. Com
@@ -596,6 +650,485 @@ object PdfBuilder {
         return comVerso
     }
 
+    data class GeometriaPaginaInicial(
+        val larguraMm: Float,
+        val alturaMm: Float,
+        val esquerdaMm: Float,
+        val direitaMm: Float,
+        val topoEtiquetaMm: Float,
+        val baseEtiquetaMm: Float
+    )
+
+    /** Medidas físicas A4 que a tela de calibração usa para a etiqueta e o logotipo. */
+    fun geometriaPaginaInicial(
+        modelo: ModeloFichaInicial, tipo: String, rubricarioRetrato: Boolean, margemImpressaoMm: Int
+    ): GeometriaPaginaInicial {
+        val retrato = when (tipo) {
+            TIPO_FOTOS -> modelo != ModeloFichaInicial.PAINEL
+            TIPO_RUBRICARIO -> rubricarioRetrato
+            else -> true
+        }
+        val largura = if (retrato) A4_CURTO else A4_LONGO
+        val altura = if (retrato) A4_LONGO else A4_CURTO
+        val recuo = margemExtra(margemImpressaoMm)
+        val topo = MARGIN + if (retrato) 0f else recuo
+        val esquerda = MARGIN + if (retrato) recuo else 0f
+        return GeometriaPaginaInicial(largura / MM_TO_PT, altura / MM_TO_PT, esquerda / MM_TO_PT,
+            (largura - MARGIN) / MM_TO_PT, topoCaixaInicial(topo) / MM_TO_PT, baseCaixaInicial(topo) / MM_TO_PT)
+    }
+
+    private fun margemExtra(margemImpressaoMm: Int): Float =
+        (margemImpressaoMm - 10).coerceIn(0, 40) * MM_TO_PT
+
+    private fun topoCaixaInicial(topo: Float): Float = topo + 46f
+
+    private fun baseCaixaInicial(topo: Float): Float =
+        maxOf(77f * MM_TO_PT, topoCaixaInicial(topo) + ProtocoloStore.ETQ_MAX_H * MM_TO_PT)
+
+    private fun desenharModeloInicial(
+        doc: PdfDocument, context: Context, item: ItemLote, logo: Bitmap?,
+        protocolo: ProtocoloStore.Protocolo
+    ) {
+        val modelo = protocolo.modeloInicial
+        val fotos = item.fotos.mapIndexed { i, foto -> foto to (item.rotulos?.getOrNull(i) ?: rotuloPara(i)) }
+            .filterNot { (_, rotulo) -> ehEtiqueta(rotulo) }
+        val retrato = modelo != ModeloFichaInicial.PAINEL
+        val larguraFoto = if (retrato) A4_CURTO else A4_LONGO
+        val alturaFoto = if (retrato) A4_LONGO else A4_CURTO
+        val recuo = margemExtraEsqPt + margemExtraTopoPt
+        val principal = fotos.indexOfFirst { (_, rotulo) -> rotulo.startsWith("Posicionamento", ignoreCase = true) }
+        val fotosOrdenadas = if (principal > 0) listOf(fotos[principal]) + fotos.filterIndexed { i, _ -> i != principal }
+            else fotos
+        val posFotos = protocolo.posicaoInicial(TIPO_FOTOS)
+        val timeOut = item.timeOut ?: DadosTimeOut("", "", false, false,
+            fotoRosto = fotos.firstOrNull { (_, rotulo) -> rotulo.startsWith("Rosto", ignoreCase = true) }?.first)
+        val (fotosNaCapa, observacoesRestantes) = desenharAberturaPainel(doc, context, item, timeOut,
+            logo, modelo, posFotos, fotosOrdenadas, larguraFoto, alturaFoto, recuo)
+        desenharPaginaTimeOutPainel(doc, context, item.dados, timeOut, logo, protocolo.posicaoInicial(TIPO_TIMEOUT))
+        desenharContinuacaoObservacoesPainel(doc, context, item.dados, logo, posFotos,
+            observacoesRestantes, larguraFoto, alturaFoto, recuo)
+        fotosOrdenadas.drop(fotosNaCapa).chunked(4).forEach { folha ->
+            desenharFotosIniciais(doc, item.dados, logo, modelo, posFotos, folha, larguraFoto, alturaFoto, recuo)
+        }
+        val itemRubricario = if (item.rubricario.isNotEmpty()) item else {
+            val cargos = cargosRubricario(com.radioterapia.ai.AppConfig(context))
+            item.copy(
+                rubricario = RubricarioStore(context).porCargo(cargos.map { it.first }, protocolo.rubricarioId),
+                rubricarioRegistros = cargos.toMap()
+            )
+        }
+        folhasRubricarioInicial(itemRubricario, recuo).forEach { folha ->
+            desenharPaginaRubricario(doc, context, item.dados, folha, logo, modelo,
+                protocolo.posicaoInicial(TIPO_RUBRICARIO))
+        }
+    }
+
+    private const val RUBRICARIO_PAINEL_CABECALHO = 25f
+    private const val RUBRICARIO_PAINEL_LINHA_MIN = 36f
+    private const val RUBRICARIO_PAINEL_GAP = 10f
+    private const val RUBRICARIO_PAINEL_FOLGA_CABECALHO = 16f
+    private const val RUBRICARIO_PAINEL_FOLGA_RODAPE = 18f
+
+    /** Pagina pela altura mínima. Na impressão, as linhas ganham a sobra de cada folha. */
+    private fun folhasRubricarioInicial(item: ItemLote, recuo: Float): List<ItemLote> {
+        val topo = MARGIN + if (item.rubricarioRetrato) 0f else recuo
+        val altura = if (item.rubricarioRetrato) A4_LONGO else A4_CURTO
+        val inicioTabela = baseCaixaInicial(topo) + 20f + RUBRICARIO_PAINEL_FOLGA_CABECALHO
+        val disponivel = altura - MARGIN - RUBRICARIO_PAINEL_FOLGA_RODAPE - inicioTabela
+        if (item.rubricario.isEmpty()) return listOf(item)
+        val folhas = mutableListOf<ItemLote>()
+        var grupos = mutableListOf<Pair<String, List<RubricarioStore.Pessoa>>>()
+        var sobra = disponivel
+        item.rubricario.forEach { (cargo, pessoas) ->
+            var inicio = 0
+            while (inicio < pessoas.size) {
+                val cabecalhoComFolga = RUBRICARIO_PAINEL_CABECALHO + RUBRICARIO_PAINEL_GAP
+                val capacidade = ((sobra - cabecalhoComFolga) / RUBRICARIO_PAINEL_LINHA_MIN).toInt()
+                if (capacidade < 1) {
+                    folhas.add(item.copy(rubricario = grupos))
+                    grupos = mutableListOf()
+                    sobra = disponivel
+                    continue
+                }
+                val fim = minOf(pessoas.size, inicio + capacidade)
+                grupos.add(cargo to pessoas.subList(inicio, fim))
+                sobra -= cabecalhoComFolga + (fim - inicio) * RUBRICARIO_PAINEL_LINHA_MIN
+                inicio = fim
+            }
+        }
+        if (grupos.isNotEmpty()) folhas.add(item.copy(rubricario = grupos))
+        return folhas.ifEmpty { listOf(item.copy(rubricario = emptyList())) }
+    }
+
+    private fun desenharAberturaPainel(
+        doc: PdfDocument, context: Context, item: ItemLote, timeOut: DadosTimeOut, logo: Bitmap?,
+        modelo: ModeloFichaInicial, posicao: Posicao?, fotos: List<Pair<File, String>>,
+        largura: Int, altura: Int, recuo: Float
+    ): Pair<Int, List<String>> {
+        val numero = doc.pages.size + 1
+        val page = doc.startPage(PdfDocument.PageInfo.Builder(largura, altura, numero).create())
+        try {
+            val cv = page.canvas
+            val papel = areaUtilPainel(largura, altura, recuo)
+            val titulo = context.getString(R.string.pdf_ficha_tecnica)
+            val fonteTitulo = fonteAntonPara(carregarFonteAnton(context), titulo)
+            val fimCabecalho = desenharCabecalhoInicial(cv, item.dados, logo, posicao, titulo,
+                papel.left, papel.right, papel.top, compactar = true, capa = true, fonteTitulo = fonteTitulo)
+            val campos = listOf(
+                txtToEquipamento to timeOut.equipamento,
+                txtToMedico to timeOut.medicoResponsavel.ifBlank { item.dados.medicoAssistente },
+                txtToSitio to timeOut.sitioTratamento,
+                txtDataSim.removeSuffix(":") to dataSimulacaoFormatada(item.dados)
+            )
+            val topoFotos = desenharDadosAberturaPainel(cv, campos, papel, fimCabecalho + 9f,
+                colunas = if (largura > altura) 4 else 2) + 10f
+
+            // O espaço de foto é flexível e a observação escolhe primeiro o corpo.
+            // O que ultrapassa a capacidade física segue na continuação sem corte.
+            val reservaFoto = if (fotos.isEmpty()) 0f else minOf(
+                if (largura > altura) 100f else 148f, ((papel.bottom - topoFotos) * 0.52f).coerceAtLeast(0f)
+            )
+            val limiteTexto = (papel.bottom - topoFotos - reservaFoto - 30f).coerceAtLeast(0f)
+            val medir = medidorObservacoes()
+            var corpo = OBS_CORPO
+            var linhas = linhasObservacoes(item.observacoes, papel.width() - 2 * OBS_PAD, corpo, medir)
+            while (alturaTextoObs(linhas.size, corpo) > limiteTexto && corpo > OBS_CORPO_MIN) {
+                corpo -= OBS_PASSO_CORPO
+                linhas = linhasObservacoes(item.observacoes, papel.width() - 2 * OBS_PAD, corpo, medir)
+            }
+            val cabem = minOf(linhas.size, (limiteTexto / (corpo * OBS_ENTRELINHA)).toInt())
+            val alturaObservacoes = if (cabem == 0) 0f else 22f + alturaTextoObs(cabem, corpo)
+            val topoObservacoes = papel.bottom - alturaObservacoes
+            if (cabem > 0) {
+                desenharObservacoesAberturaPainel(cv, papel, topoObservacoes, corpo, linhas.take(cabem))
+            }
+            val fimFotos = topoObservacoes - if (cabem > 0) 8f else 0f
+            val alturaFotos = fimFotos - topoFotos
+            val capacidade = when {
+                alturaFotos < 60f -> 0
+                largura > altura -> 1 + ((alturaFotos + 6f) / 51f).toInt().coerceIn(1, 3)
+                alturaFotos < 142f -> 1
+                else -> 4
+            }
+            val fotosAbertura = fotos.take(capacidade)
+            desenharGaleriaPainel(cv, modelo, fotosAbertura, RectF(papel.left, topoFotos, papel.right, fimFotos))
+            desenharRodape(cv, numero, item.dados.nomeClinica, largura, altura)
+            return fotosAbertura.size to linhas.drop(cabem)
+        } finally {
+            doc.finishPage(page)
+        }
+    }
+
+    private fun areaUtilPainel(largura: Int, altura: Int, recuo: Float): RectF {
+        val retrato = largura < altura
+        return RectF(MARGIN + if (retrato) recuo else 0f, MARGIN + if (retrato) 0f else recuo,
+            largura - MARGIN, altura - MARGIN)
+    }
+
+    private fun desenharDadosAberturaPainel(
+        cv: Canvas, campos: List<Pair<String, String>>, papel: RectF, topo: Float, colunas: Int
+    ): Float {
+        val largura = papel.width() / colunas
+        val fundo = Paint().apply { color = 0xFFF2F2F2.toInt() }
+        val linha = Paint().apply { color = 0xFFB9B9B9.toInt(); strokeWidth = 0.7f }
+        val pRotulo = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0xFF404040.toInt()
+            typeface = Typeface.DEFAULT_BOLD
+            textSize = 8.5f
+        }
+        val pValor = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0xFF191919.toInt()
+            typeface = Typeface.DEFAULT
+            textSize = 10.5f
+        }
+        var y = topo
+        campos.chunked(colunas).forEach { fila ->
+            val larguraTexto = largura - 16f
+            val valores = fila.map { (_, valor) ->
+                val linhas = quebrarLinhas(valor, pValor, larguraTexto)
+                // Valores importados compridos mantêm o conteúdo no campo. As
+                // duas primeiras linhas conservam corpo; só a última se ajusta.
+                if (linhas.size <= 3) linhas else linhas.take(2) + linhas.drop(2).joinToString(" ")
+            }
+            val alturaFila = 23f + 13f * valores.maxOf { it.size.coerceAtLeast(1) }
+            cv.drawRect(papel.left, y, papel.right, y + alturaFila, fundo)
+            cv.drawLine(papel.left, y, papel.right, y, linha)
+            fila.forEachIndexed { i, (rotulo, _) ->
+                val x = papel.left + largura * i
+                if (i > 0) cv.drawLine(x, y, x, y + alturaFila, linha)
+                desenharTextoAjustadoPainel(cv, rotulo, x + 8f, y + 13f, larguraTexto, pRotulo)
+                valores[i].forEachIndexed { j, valor ->
+                    desenharTextoAjustadoPainel(cv, valor, x + 8f, y + 28f + j * 13f, larguraTexto, pValor)
+                }
+            }
+            y += alturaFila
+        }
+        cv.drawLine(papel.left, y, papel.right, y, linha)
+        return y
+    }
+
+    private fun desenharTextoAjustadoPainel(cv: Canvas, texto: String, x: Float, y: Float,
+                                           largura: Float, paint: Paint) {
+        val corpo = paint.textSize
+        val medida = paint.measureText(texto)
+        if (medida > largura) paint.textSize *= largura / medida
+        cv.drawText(texto, x, y, paint)
+        paint.textSize = corpo
+    }
+
+    private fun desenharObservacoesAberturaPainel(
+        cv: Canvas, papel: RectF, topo: Float, corpo: Float, linhas: List<String>
+    ) {
+        val altura = 22f + alturaTextoObs(linhas.size, corpo)
+        val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFF2F2F2.toInt() }
+        cv.drawRect(papel.left, topo, papel.right, topo + altura, p)
+        p.color = 0xFF444444.toInt()
+        cv.drawRect(papel.left, topo, papel.left + 2f, topo + altura, p)
+        p.typeface = Typeface.DEFAULT_BOLD
+        p.textSize = 9f
+        desenharTextoAjustadoPainel(cv, txtObservacoes, papel.left + OBS_PAD, topo + 13f,
+            papel.width() - 2 * OBS_PAD, p)
+        p.typeface = Typeface.DEFAULT
+        p.textSize = corpo
+        linhas.forEachIndexed { i, linha ->
+            cv.drawText(linha, papel.left + OBS_PAD, topo + 19f + corpo * (1 + i * OBS_ENTRELINHA), p)
+        }
+    }
+
+    private fun desenharContinuacaoObservacoesPainel(
+        doc: PdfDocument, context: Context, dados: DadosCabecalho, logo: Bitmap?, posicao: Posicao?,
+        linhas: List<String>, largura: Int, altura: Int, recuo: Float
+    ) {
+        var inicio = 0
+        while (inicio < linhas.size) {
+            val numero = doc.pages.size + 1
+            val page = doc.startPage(PdfDocument.PageInfo.Builder(largura, altura, numero).create())
+            try {
+                val cv = page.canvas
+                val papel = areaUtilPainel(largura, altura, recuo)
+                val topo = desenharCabecalhoInicial(cv, dados, logo, posicao,
+                    context.getString(R.string.pdf_painel_observacoes_continuacao),
+                    papel.left, papel.right, papel.top, compactar = true) + 10f
+                val capacidade = ((papel.bottom - topo - 22f) / (OBS_CORPO_MIN * OBS_ENTRELINHA))
+                    .toInt().coerceAtLeast(1)
+                val fim = minOf(linhas.size, inicio + capacidade)
+                desenharObservacoesAberturaPainel(cv, papel, topo, OBS_CORPO_MIN, linhas.subList(inicio, fim))
+                desenharRodape(cv, numero, dados.nomeClinica, largura, altura)
+                inicio = fim
+            } finally {
+                doc.finishPage(page)
+            }
+        }
+    }
+
+    private fun desenharFotosIniciais(
+        doc: PdfDocument, dados: DadosCabecalho, logo: Bitmap?, modelo: ModeloFichaInicial, posicao: Posicao?,
+        fotos: List<Pair<File, String>>, largura: Int, altura: Int, recuo: Float
+    ) {
+        val numero = doc.pages.size + 1
+        val page = doc.startPage(PdfDocument.PageInfo.Builder(largura, altura, numero).create())
+        try {
+            val cv = page.canvas
+            val papel = areaUtilPainel(largura, altura, recuo)
+            val fimCabecalho = desenharCabecalhoInicial(cv, dados, logo, posicao, "$txtTitulo1 $txtTitulo2",
+                papel.left, papel.right, papel.top, compactar = true)
+            desenharGaleriaPainel(cv, modelo, fotos, RectF(papel.left, fimCabecalho + 10f, papel.right, papel.bottom))
+            desenharRodape(cv, numero, dados.nomeClinica, largura, altura)
+        } finally {
+            doc.finishPage(page)
+        }
+    }
+
+    private fun desenharGaleriaPainel(cv: Canvas, modelo: ModeloFichaInicial,
+                                     fotos: List<Pair<File, String>>, area: RectF) {
+        fotos.zip(celulasFotosIniciais(modelo, fotos.size, area)).forEach { (foto, caixa) ->
+            desenharCelula(cv, caixa, foto.first, foto.second)
+        }
+    }
+
+    private fun celulasFotosIniciais(modelo: ModeloFichaInicial, quantidade: Int, area: RectF): List<RectF> {
+        if (quantidade <= 1) return if (quantidade == 0) emptyList() else listOf(area)
+        if (modelo == ModeloFichaInicial.PAINEL) {
+            val larguraPrincipal = area.width() * 0.66f
+            val esqLateral = area.left + larguraPrincipal + 10f
+            val alturaLateral = (area.height() - (quantidade - 2) * 6f) / (quantidade - 1)
+            return listOf(celula(area.left, area.top, larguraPrincipal, area.height())) +
+                List(quantidade - 1) { i ->
+                    celula(esqLateral, area.top + i * (alturaLateral + 6f), area.right - esqLateral, alturaLateral)
+                }
+        }
+        // No retrato, as complementares ficam em uma faixa abaixo da foto principal.
+        // Centraliza as folhas com menos de três complementares na mesma largura.
+        val complementares = quantidade - 1
+        val espaco = 8f
+        val largura = (area.width() - 2 * espaco) / 3f
+        val altura = minOf(area.height() * 0.32f, largura * 0.95f)
+        val topoFaixa = area.bottom - altura
+        val faixaW = complementares * largura + (complementares - 1) * espaco
+        val inicioFaixa = area.centerX() - faixaW / 2f
+        return listOf(RectF(area.left, area.top, area.right, topoFaixa - espaco)) +
+            List(complementares) { i -> celula(inicioFaixa + i * (largura + espaco), topoFaixa, largura, altura) }
+    }
+
+    /** Ajustes em milímetros físicos. A faixa reservada protege título, identificação e campos. */
+    private fun desenharCabecalhoInicial(
+        cv: Canvas, dados: DadosCabecalho, logo: Bitmap?, posicao: Posicao?, titulo: String,
+        esq: Float, dir: Float, topo: Float, semPaciente: Boolean = false, rosto: File? = null,
+        avisos: List<AvisoRisco> = emptyList(), compactar: Boolean = false,
+        capa: Boolean = false, fonteTitulo: Typeface? = null
+    ): Float {
+        val faixaFim = topo + 40f
+        val p = Paint(Paint.ANTI_ALIAS_FLAG)
+        p.color = if (compactar) 0xFF282828.toInt() else 0xFFEEEEEE.toInt()
+        cv.drawRect(esq, topo, dir, faixaFim, p)
+        val recuoTitulo = if (capa) 18f else 12f
+        if (capa) {
+            p.color = 0xFFB8B8B8.toInt()
+            cv.drawRect(esq, topo, esq + 4f, faixaFim, p)
+        }
+        val baseTitulo = topo + if (avisos.isEmpty()) 27f else 17f
+        val avisoNovaSim = if (!semPaciente && dados.numeroSimulacao > 1)
+            "⚠ $txtNovaSim ${dados.numeroSimulacao - 1}" else ""
+        val larguraAviso = if (avisoNovaSim.isNotEmpty()) {
+            p.typeface = Typeface.DEFAULT_BOLD
+            p.textSize = 10f
+            minOf(p.measureText(avisoNovaSim) + 12f, (dir - esq) * 0.42f)
+        } else 0f
+        p.typeface = fonteTitulo ?: Typeface.DEFAULT_BOLD
+        p.color = if (compactar) Color.WHITE else Color.BLACK
+        p.textSize = if (capa) 27f else if (avisos.isEmpty()) 24f else 18f
+        val larguraTexto = p.measureText(titulo)
+        val larguraTitulo = dir - esq - 2 * recuoTitulo - larguraAviso
+        if (larguraTexto > larguraTitulo) p.textSize *= larguraTitulo / larguraTexto
+        cv.drawText(titulo, esq + recuoTitulo, baseTitulo, p)
+        if (avisoNovaSim.isNotEmpty()) {
+            p.typeface = Typeface.DEFAULT_BOLD
+            p.textSize = 10f
+            val largura = p.measureText(avisoNovaSim)
+            if (largura > larguraAviso - 12f) p.textSize *= (larguraAviso - 12f) / largura
+            p.textAlign = Paint.Align.RIGHT
+            cv.drawText(avisoNovaSim, dir - recuoTitulo - 3f, baseTitulo, p)
+        }
+        p.color = 0xFF707070.toInt()
+        cv.drawRect(esq, faixaFim - 3f, dir, faixaFim, p)
+        // A faixa de alertas fica acima da área calibrável de etiqueta e logo.
+        desenharAvisosRisco(cv, avisos, esq + recuoTitulo, dir - recuoTitulo, topo + 21f, 15f)
+
+        val quadroTopo = topoCaixaInicial(topo)
+        val quadroFim = baseCaixaInicial(topo)
+        val etiqueta = if (!semPaciente && posicao?.etqAtiva != false) {
+            val w = (posicao?.etqWmm?.times(MM_TO_PT) ?: etiqLargPt)
+                .coerceIn(44f, minOf(ProtocoloStore.ETQ_MAX_W * MM_TO_PT, dir - esq))
+            val h = (posicao?.etqHmm?.times(MM_TO_PT) ?: etiqAltPt).coerceIn(24f, quadroFim - quadroTopo)
+            val x = (posicao?.etqXmm?.times(MM_TO_PT) ?: esq).coerceIn(esq, dir - w)
+            val y = (posicao?.etqYmm?.times(MM_TO_PT) ?: quadroTopo).coerceIn(quadroTopo, quadroFim - h)
+            RectF(x, y, x + w, y + h).also { desenharEtiquetaVirtual(cv, it, dados) }
+        } else null
+        val caixaLogo = if (logo != null && posicao?.logoAtivo != false) {
+            val escala = minOf(150f / logo.width, LOGO_ALTURA / logo.height)
+            val w = logo.width * escala
+            val h = logo.height * escala
+            val right = (posicao?.logoXmm?.let { dir + MARGIN - it * MM_TO_PT } ?: dir)
+                .coerceIn(esq + w, dir)
+            val y = (posicao?.logoYmm?.times(MM_TO_PT) ?: quadroTopo).coerceIn(quadroTopo, quadroFim - h)
+            val escolhido = RectF(right - w, y, right, y + h)
+            val caixa = if (etiqueta == null || !RectF.intersects(escolhido, etiqueta)) escolhido
+                else espacosLivres(esq, dir, quadroTopo, quadroFim, etiqueta)
+                    .filter { it.width() >= w && it.height() >= h }
+                    .minByOrNull { kotlin.math.abs(it.right - right) + kotlin.math.abs(it.top - y) }
+                    ?.let { livre -> RectF(livre.right - w, livre.top, livre.right, livre.top + h) }
+            caixa?.also {
+                if (capa) {
+                    val cartao = RectF(maxOf(esq, it.left - 12f), it.top - 3f,
+                        minOf(dir, it.right + 7f), it.bottom + 4f)
+                    if (etiqueta == null || !RectF.intersects(cartao, etiqueta)) {
+                        val moldura = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFEEEEEE.toInt() }
+                        cv.drawRoundRect(cartao, 3f, 3f, moldura)
+                        moldura.color = 0xFF4C4C4C.toInt()
+                        cv.drawRect(cartao.left, cartao.top + 3f, cartao.left + 2f, cartao.bottom - 3f, moldura)
+                    }
+                }
+                cv.drawBitmap(logo, null, it, null)
+            }
+        } else null
+        val baseLogo = caixaLogo?.bottom?.plus(if (capa) 4f else 0f) ?: quadroTopo
+        var baseOcupada = maxOf(quadroTopo, etiqueta?.bottom ?: quadroTopo, baseLogo)
+        if (rosto != null && !semPaciente) {
+            val livres = espacosLivres(esq, dir, quadroTopo, quadroFim, etiqueta)
+                .flatMap { espacosLivres(it.left, it.right, it.top, it.bottom, caixaLogo) }
+            val espaco = livres.filter { it.width() >= 58f && it.height() >= 52f }
+                .maxByOrNull { minOf(it.width(), 170f) * it.height() }
+            if (espaco != null) {
+                val baseFoto = if (compactar) minOf(espaco.bottom, espaco.top + 72f) else espaco.bottom
+                val caixa = RectF(maxOf(espaco.left, espaco.right - 170f), espaco.top, espaco.right, baseFoto)
+                val bitmap = decodeOrientado(rosto, caixa.width().toInt(), caixa.height().toInt())
+                if (bitmap != null) {
+                    desenharFotoSemDeformar(cv, bitmap, caixa)
+                    bitmap.recycle()
+                    baseOcupada = maxOf(baseOcupada, caixa.bottom)
+                }
+            }
+        }
+        // O limite de calibração continua fixo. Nas páginas compactas a tabela
+        // começa logo depois do último elemento realmente desenhado.
+        val base = if (compactar) baseOcupada else quadroFim
+        if (!semPaciente) desenharLinhaIdentificacao(cv, esq, base + 13f, dir - esq, dados,
+            incluirDataSimulacao = false)
+        p.strokeWidth = 0.8f
+        cv.drawLine(esq, base + 20f, dir, base + 20f, p)
+        return base + 20f
+    }
+
+    private fun espacosLivres(esq: Float, dir: Float, topo: Float, base: Float, ocupado: RectF?): List<RectF> {
+        val area = RectF(esq, topo, dir, base)
+        if (ocupado == null || !RectF.intersects(area, ocupado)) return listOf(area)
+        val folga = 6f
+        return listOf(
+            RectF(esq, topo, ocupado.left - folga, base),
+            RectF(ocupado.right + folga, topo, dir, base),
+            RectF(esq, topo, dir, ocupado.top - folga),
+            RectF(esq, ocupado.bottom + folga, dir, base)
+        ).filter { !it.isEmpty }
+    }
+
+    private data class AvisoRisco(val texto: String, val corTopo: Int, val corBase: Int, val corTexto: Int)
+
+    private fun avisosRisco(t: DadosTimeOut): List<AvisoRisco> = buildList {
+        if (t.precaucaoContato) add(AvisoRisco(txtToPrecaucao, 0xFFFFB74D.toInt(), 0xFFF57C00.toInt(), Color.WHITE))
+        if (t.alergia == "SIM") add(AvisoRisco(txtToAlergia, 0xFFEF5350.toInt(), 0xFFC62828.toInt(), Color.WHITE))
+        if (t.riscoQueda) add(AvisoRisco(txtToRiscoQueda, 0xFFFFE082.toInt(), 0xFFFFC107.toInt(), Color.BLACK))
+    }
+
+    private fun desenharAvisosRisco(
+        cv: Canvas, avisos: List<AvisoRisco>, esq: Float, dir: Float, topo: Float, altura: Float
+    ) {
+        if (avisos.isEmpty()) return
+        val largura = dir - esq
+        val espaco = if (avisos.size == 3) ((largura - 3 * 168f) / 2f).coerceAtLeast(5f) else 20f
+        val lacunas = espaco * (avisos.size - 1)
+        val larguraAviso = minOf(168f, (largura - lacunas) / avisos.size)
+        val inicio = esq + ((largura - larguraAviso * avisos.size - lacunas) / 2f).coerceAtLeast(0f)
+        val fundo = Paint(Paint.ANTI_ALIAS_FLAG)
+        val texto = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = Typeface.DEFAULT_BOLD
+            textAlign = Paint.Align.CENTER
+        }
+        avisos.forEachIndexed { i, aviso ->
+            val x = inicio + i * (larguraAviso + espaco)
+            val caixa = RectF(x, topo, x + larguraAviso, topo + altura)
+            fundo.shader = LinearGradient(x, caixa.top, x, caixa.bottom,
+                aviso.corTopo, aviso.corBase, Shader.TileMode.CLAMP)
+            cv.drawRoundRect(caixa, altura / 2f, altura / 2f, fundo)
+            texto.color = aviso.corTexto
+            texto.textSize = 10f
+            val larguraTexto = larguraAviso - 12f
+            while (texto.measureText(aviso.texto) > larguraTexto && texto.textSize > 6.5f) texto.textSize -= 0.5f
+            val medida = texto.measureText(aviso.texto)
+            if (medida > larguraTexto) texto.textSize *= larguraTexto / medida
+            cv.drawText(aviso.texto, caixa.centerX(), caixa.centerY() + texto.textSize / 2.8f, texto)
+        }
+    }
+
     /**
      * Pagina de RUBRICARIO: a equipe do servico com cargo, registro e rubrica.
      *
@@ -609,8 +1142,10 @@ object PdfBuilder {
      */
     private fun desenharPaginaRubricario(
         doc: PdfDocument, context: Context, dados: DadosCabecalho,
-        item: ItemLote, logo: android.graphics.Bitmap?
+        item: ItemLote, logo: android.graphics.Bitmap?, estilo: ModeloFichaInicial? = null,
+        posicao: Posicao? = null
     ) {
+        val painel = estilo != null
         val retrato = item.rubricarioRetrato
         val larguraPag = if (retrato) A4_CURTO else A4_LONGO
         val alturaPag = if (retrato) A4_LONGO else A4_CURTO
@@ -628,9 +1163,11 @@ object PdfBuilder {
         val recuo = margemExtraEsqPt + margemExtraTopoPt   // so um deles e != 0
         // O rodape fica FORA do recuo: ver o restoreToCount antes dele.
         val salvoRub = cv.save()
-        if (retrato) cv.translate(recuo, 0f) else cv.translate(0f, recuo)
+        if (!painel) {
+            if (retrato) cv.translate(recuo, 0f) else cv.translate(0f, recuo)
+        }
 
-        val mL = MARGIN
+        val mL = MARGIN + if (painel && retrato) recuo else 0f
         val mR = larguraPag - MARGIN
 
         // CABECALHO IDENTICO AO DA FICHA DE FOTOS.
@@ -647,43 +1184,62 @@ object PdfBuilder {
         // contaminar quem desenhar depois.
         val pwSalvo = PAGE_WIDTH
         val phSalvo = PAGE_HEIGHT
+        val headerSalvo = headerHAtual
         PAGE_WIDTH = larguraPag
         PAGE_HEIGHT = alturaPag
         headerHAtual = calcularHeaderH()
         // TITULO EM UMA LINHA SO: "RUBRICARIO". O subtitulo "RADIOTERAPIA" saiu
         // — a folha ja esta dentro da ficha de radioterapia, e a segunda linha
         // so repetia o contexto.
-        desenharCabecalhoCompleto(cv, dados, logo, txtRubTitulo, "",
-            item.rubricarioSemPaciente)
-        var y = MARGIN + headerHAtual + FOLGA_DIVISORIA + 16f
-
-        val pSub = Paint().apply {
-            color = Color.parseColor("#555555"); textSize = 11f
-            isFakeBoldText = true; isAntiAlias = true
+        val y = if (!painel) {
+            val fonte = fonteAntonPara(carregarFonteAnton(context), txtRubTitulo) ?: Typeface.DEFAULT_BOLD
+            desenharCabecalhoCompleto(cv, dados, logo, txtRubTitulo, "", item.rubricarioSemPaciente, fonte)
+            MARGIN + headerHAtual + FOLGA_DIVISORIA + 16f
+        } else {
+            val topo = MARGIN + if (retrato) 0f else recuo
+            desenharCabecalhoInicial(cv, dados, logo, posicao, txtRubTitulo,
+                mL, mR, topo, item.rubricarioSemPaciente,
+                compactar = true) + RUBRICARIO_PAINEL_FOLGA_CABECALHO
         }
+
         val pLinha = Paint().apply {
             color = Color.parseColor("#333333"); textSize = 10f; isAntiAlias = true
         }
         val borda = Paint().apply {
-            style = Paint.Style.STROKE; strokeWidth = 0.8f
-            color = Color.parseColor("#666666"); isAntiAlias = true
+            style = Paint.Style.STROKE
+            strokeWidth = if (painel) 0.65f else 0.8f
+            color = if (painel) 0xFFB8B8B8.toInt() else 0xFF666666.toInt()
+            isAntiAlias = true
         }
         val fundoCab = Paint().apply {
-            style = Paint.Style.FILL; color = Color.parseColor("#E8EAED")
+            style = Paint.Style.FILL
+            color = if (painel) 0xFF303030.toInt() else 0xFFE8EAED.toInt()
         }
+        val fundoAlternado = Paint().apply { color = 0xFFF4F4F4.toInt() }
 
         // ---- monta os grupos ----
         val store = com.radioterapia.ai.rubricario.RubricarioStore(context)
         val grupos = item.rubricario
 
-        val alturaCab = 15f
-        val alturaLinha = 26f
-        val alturaGrupo = { n: Int -> alturaCab + n * alturaLinha + 8f }
+        val alturaCab = if (painel) RUBRICARIO_PAINEL_CABECALHO else 15f
+        val separacao = if (painel) RUBRICARIO_PAINEL_GAP else 8f
+        val limite = alturaPag - MARGIN - RUBRICARIO_PAINEL_FOLGA_RODAPE
+        val disponivel = limite - y
+        val linhasVazias = 4
+        val alturaLinha = if (painel) {
+            val numLinhas = if (grupos.isEmpty()) linhasVazias else grupos.sumOf { it.second.size }
+            val cabecalhos = if (grupos.isEmpty()) alturaCab else grupos.size * (alturaCab + separacao)
+            val alturaIdeal = (disponivel - cabecalhos) / numLinhas
+            alturaIdeal.coerceIn(RUBRICARIO_PAINEL_LINHA_MIN, if (retrato) 104f else 72f)
+        } else 26f
+        val alturaGrupo = { n: Int -> alturaCab + n * alturaLinha + separacao }
         val alturaTotal = grupos.sumOf { alturaGrupo(it.second.size).toDouble() }.toFloat()
-        val disponivel = alturaPag - y - MARGIN - 18f
-        val duasColunas = alturaTotal > disponivel
+        val duasColunas = !painel && alturaTotal > disponivel
 
         val larguraCol = if (duasColunas) (mR - mL - 14f) / 2f else (mR - mL)
+        val inicioRegistro = if (painel) 0.49f else 0.56f
+        val inicioRubrica = if (painel) 0.70f else 0.78f
+        val respiro = if (painel) 10f else 4f
         var xCol = mL
         var yCol = y
         var colunaAtual = 0
@@ -691,9 +1247,9 @@ object PdfBuilder {
         // UM CORPO PARA A FOLHA INTEIRA: nomes e registros de todas as pessoas,
         // nas duas colunas, saem no mesmo tamanho, quebrando linha dentro da
         // célula quando preciso (ver TipografiaRubricario). As larguras são as
-        // das colunas desenhadas abaixo, menos o respiro de 4 pt de cada lado.
-        val larguraNome = larguraCol * 0.56f - 8f
-        val larguraReg = larguraCol * (0.78f - 0.56f) - 8f
+        // das colunas desenhadas abaixo, menos o respiro de cada lado.
+        val larguraNome = larguraCol * inicioRegistro - 2 * respiro
+        val larguraReg = larguraCol * (inicioRubrica - inicioRegistro) - 2 * respiro
         val pMedida = Paint(pLinha)
         val todas = grupos.flatMap { it.second }
         val corpo = TipografiaRubricario.corpoComum(
@@ -702,57 +1258,84 @@ object PdfBuilder {
             registros = todas.map { it.registro }.filter { it.isNotBlank() },
             larguraRegistro = larguraReg,
             medir = { t, c -> pMedida.textSize = c; pMedida.measureText(t) },
+            corpoMax = if (painel) 13f else TipografiaRubricario.CORPO_MAX,
         )
         val pTexto = Paint(pLinha).apply { textSize = corpo }
         val medirNoCorpo = { t: String -> pTexto.measureText(t) }
 
+        val pCab = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = if (painel) Color.WHITE else Color.BLACK
+            isFakeBoldText = true
+        }
+        fun desenharCabecalhoGrupo(cargo: String, registro: String, esquerda: Float, topo: Float) {
+            val reg = esquerda + larguraCol * inicioRegistro
+            val rub = esquerda + larguraCol * inicioRubrica
+            val direita = esquerda + larguraCol
+            cv.drawRect(esquerda, topo, direita, topo + alturaCab, fundoCab)
+            if (!painel) cv.drawRect(esquerda, topo, direita, topo + alturaCab, borda)
+            fun rotulo(texto: String, de: Float, ate: Float) {
+                if (texto.isBlank()) return
+                pCab.textSize = if (painel) 11f else 9f
+                if (painel) {
+                    val largura = pCab.measureText(texto)
+                    val maximo = ate - de - 2 * respiro
+                    if (largura > maximo) pCab.textSize *= maximo / largura
+                }
+                val base = if (painel) baseDaTinta(pCab, texto, topo, topo + alturaCab) else topo + 10.5f
+                cv.drawText(texto, de + respiro, base, pCab)
+            }
+            rotulo(cargo, esquerda, reg)
+            rotulo(registro, reg, rub)
+            rotulo(txtRubColRubrica, rub, direita)
+        }
+        fun desenharGradeLinha(esquerda: Float, topo: Float, alternar: Boolean) {
+            val direita = esquerda + larguraCol
+            val base = topo + alturaLinha
+            if (painel && alternar) cv.drawRect(esquerda, topo, direita, base, fundoAlternado)
+            cv.drawRect(esquerda, topo, direita, base, borda)
+            val reg = esquerda + larguraCol * inicioRegistro
+            val rub = esquerda + larguraCol * inicioRubrica
+            cv.drawLine(reg, topo, reg, base, borda)
+            cv.drawLine(rub, topo, rub, base, borda)
+        }
+
+        if (grupos.isEmpty() && painel) {
+            desenharCabecalhoGrupo(txtRubNomePaciente, txtRegistro, mL, y)
+            repeat(linhasVazias) { i ->
+                desenharGradeLinha(mL, y + alturaCab + i * alturaLinha, i % 2 != 0)
+            }
+        }
+
         grupos.forEach { (cargo, pessoas) ->
             val h = alturaGrupo(pessoas.size)
             // Quebra para a segunda coluna quando a primeira encheu.
-            if (duasColunas && colunaAtual == 0 && yCol + h > alturaPag - MARGIN - 18f) {
+            if (duasColunas && colunaAtual == 0 && yCol + h > limite) {
                 colunaAtual = 1; xCol = mL + larguraCol + 14f; yCol = y
             }
             val registroDoCargo = item.rubricarioRegistros[cargo].orEmpty()
+                .ifBlank { if (painel) txtRegistro else "" }
 
             // cabecalho do cargo
-            // A RUBRICA ocupa a fatia menor da linha.
-            //
-            // Ficava com 30% e sobrava espaco vazio em volta de quase toda
-            // assinatura, porque a rubrica e normalizada pela ALTURA da celula —
-            // largura extra nao faz a rubrica crescer, so afasta o traco das
-            // bordas. O que faltava era espaco para nome e registro, que sao o
-            // que se le quando alguem confere a folha.
             val colNome = xCol
-            val colReg = xCol + larguraCol * 0.56f
-            val colRub = xCol + larguraCol * 0.78f
-            cv.drawRect(xCol, yCol, xCol + larguraCol, yCol + alturaCab, fundoCab)
-            cv.drawRect(xCol, yCol, xCol + larguraCol, yCol + alturaCab, borda)
-            val pCab = Paint().apply {
-                color = Color.BLACK; textSize = 9f
-                isFakeBoldText = true; isAntiAlias = true
-            }
-            cv.drawText(cargo, colNome + 4f, yCol + 10.5f, pCab)
-            if (registroDoCargo.isNotBlank())
-                cv.drawText(registroDoCargo, colReg + 4f, yCol + 10.5f, pCab)
-            cv.drawText(txtRubColRubrica, colRub + 4f, yCol + 10.5f, pCab)
+            val colReg = xCol + larguraCol * inicioRegistro
+            val colRub = xCol + larguraCol * inicioRubrica
+            desenharCabecalhoGrupo(cargo, registroDoCargo, xCol, yCol)
             yCol += alturaCab
 
-            pessoas.forEach { p ->
+            pessoas.forEachIndexed { i, p ->
                 val topo = yCol
                 val base = yCol + alturaLinha
-                cv.drawRect(xCol, topo, xCol + larguraCol, base, borda)
-                cv.drawLine(colReg, topo, colReg, base, borda)
-                cv.drawLine(colRub, topo, colRub, base, borda)
+                desenharGradeLinha(xCol, topo, i % 2 != 0)
 
                 // Nome e registro no corpo da folha, em até duas linhas
                 // centradas na célula.
                 val linhasNome = TipografiaRubricario.linhas(p.nome, larguraNome, medirNoCorpo)
                 TipografiaRubricario.linhasDeBase(linhasNome.size, topo, alturaLinha, corpo)
-                    .forEachIndexed { i, yBase -> cv.drawText(linhasNome[i], colNome + 4f, yBase, pTexto) }
+                    .forEachIndexed { linha, yBase -> cv.drawText(linhasNome[linha], colNome + respiro, yBase, pTexto) }
                 if (p.registro.isNotBlank()) {
                     val linhasReg = TipografiaRubricario.linhas(p.registro, larguraReg, medirNoCorpo)
                     TipografiaRubricario.linhasDeBase(linhasReg.size, topo, alturaLinha, corpo)
-                        .forEachIndexed { i, yBase -> cv.drawText(linhasReg[i], colReg + 4f, yBase, pTexto) }
+                        .forEachIndexed { linha, yBase -> cv.drawText(linhasReg[linha], colReg + respiro, yBase, pTexto) }
                 }
 
                 // RUBRICA: desenhada dentro da celula, mantendo a proporcao. O
@@ -760,7 +1343,7 @@ object PdfBuilder {
                 // apaga a linha da grade por baixo.
                 store.bitmapAssinatura(p)?.let { bmp ->
                     try {
-                        val cw = (xCol + larguraCol) - colRub - 8f
+                        val cw = (xCol + larguraCol) - colRub - 2 * respiro
                         val ch = alturaLinha - 6f
                         // NORMALIZA PELA ALTURA, nao "encaixa dentro".
                         //
@@ -780,14 +1363,14 @@ object PdfBuilder {
                         if (bmp.width * esc > cw) esc = cw / bmp.width
                         val w = bmp.width * esc
                         val h2 = bmp.height * esc
-                        val cx = colRub + 4f + (cw - w) / 2f
+                        val cx = colRub + respiro + (cw - w) / 2f
                         val cy = topo + 3f + (ch - h2) / 2f
                         cv.drawBitmap(bmp, null, RectF(cx, cy, cx + w, cy + h2), null)
                     } catch (_: Exception) {}
                 }
                 yCol = base
             }
-            yCol += 8f
+            yCol += separacao
         }
 
         cv.restoreToCount(salvoRub)
@@ -795,6 +1378,7 @@ object PdfBuilder {
         doc.finishPage(page)
         PAGE_WIDTH = pwSalvo
         PAGE_HEIGHT = phSalvo
+        if (painel) headerHAtual = headerSalvo
     }
 
     /**
@@ -816,13 +1400,21 @@ object PdfBuilder {
     ): Boolean {
         val store = com.radioterapia.ai.protocolo.ProtocoloStore(context)
         val prot = store.obter(item.protocoloId) ?: return false
+        return desenharAnexos(doc, context, dados, logo, store, prot)
+    }
+
+    private fun desenharAnexos(
+        doc: PdfDocument, context: Context, dados: DadosCabecalho, logo: Bitmap?,
+        store: ProtocoloStore, prot: ProtocoloStore.Protocolo
+    ): Boolean {
         if (prot.paginas.isEmpty()) return false
 
-        val temVerso = protocoloTemVerso(store, prot)
+        val temVerso = paginasTemVerso(store, prot, prot.paginas)
         val acrescentadas = com.radioterapia.ai.protocolo.ProtocoloRenderer.desenhar(
             doc, context, prot, logo,
             desenharEtiqueta = { cv, r -> desenharEtiquetaVirtual(cv, r, dados, fundoBranco = true) },
-            rodape = { cv, n, w, h -> desenharRodape(cv, n, dados.nomeClinica, w, h) })
+            rodape = { cv, n, w, h -> desenharRodape(cv, n, dados.nomeClinica, w, h) },
+            exigirTodos = prot.modeloInicial == ModeloFichaInicial.NENHUM)
         return temVerso && acrescentadas > 0
     }
 
@@ -832,14 +1424,17 @@ object PdfBuilder {
         return try {
             val store = com.radioterapia.ai.protocolo.ProtocoloStore(context)
             val prot = store.obter(id) ?: return false
-            protocoloTemVerso(store, prot)
+            paginasTemVerso(store, prot, prot.paginas) ||
+                (prot.modeloInicial == ModeloFichaInicial.PDF_PROPRIO &&
+                    paginasTemVerso(store, prot, prot.paginasIniciais))
         } catch (_: Exception) { false }
     }
 
-    private fun protocoloTemVerso(
-        store: com.radioterapia.ai.protocolo.ProtocoloStore,
-        prot: com.radioterapia.ai.protocolo.ProtocoloStore.Protocolo
-    ): Boolean = prot.paginas.any {
+    private fun paginasTemVerso(
+        store: ProtocoloStore,
+        prot: ProtocoloStore.Protocolo,
+        paginas: List<ProtocoloStore.Pagina>
+    ): Boolean = paginas.any {
         store.arquivoPagina(prot, it) != null && store.arquivoVerso(prot, it) != null
     }
 
@@ -872,6 +1467,7 @@ object PdfBuilder {
      * cadastro. Uma folha vazia com campos de paciente desenhados convidaria
      * alguem a preenche-los a mao, e nao e disso que ela trata.
      */
+    @Synchronized
     fun gerarRubricarioAvulso(
         context: Context, arquivoSaida: File,
         /** Qual equipe imprimir. Vem do bloco selecionado nas Configurações. */
@@ -922,6 +1518,7 @@ object PdfBuilder {
         }
     }
 
+    @Synchronized
     fun gerarFichaAcessorios(
         context: Context,
         dados: DadosCabecalho,
@@ -971,6 +1568,150 @@ object PdfBuilder {
         val fracoesMax: Int = 0
     )
 
+    /** O painel dedica esta folha à conferência diária e à escrita nas 40 frações. */
+    private fun desenharPaginaTimeOutPainel(
+        doc: PdfDocument, context: Context, dados: DadosCabecalho, timeOut: DadosTimeOut,
+        logo: Bitmap?, posicao: Posicao?
+    ) {
+        val numero = doc.pages.size + 1
+        val page = doc.startPage(PdfDocument.PageInfo.Builder(A4_CURTO, A4_LONGO, numero).create())
+        try {
+            val cv = page.canvas
+            val esq = MARGIN + margemExtraEsqPt + margemExtraTopoPt
+            val dir = A4_CURTO - MARGIN
+            val baseCabecalho = desenharCabecalhoInicial(
+                cv, dados, logo, posicao, context.getString(R.string.pdf_titulo_time_out),
+                esq, dir, MARGIN, rosto = timeOut.fotoRosto, avisos = avisosRisco(timeOut), compactar = true)
+            val texto = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.BLACK }
+            val fundo = Paint().apply { style = Paint.Style.FILL }
+            val grade = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = 0xFF777777.toInt()
+                strokeWidth = 0.55f
+                style = Paint.Style.STROKE
+            }
+            val caixas = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = 0xFF555555.toInt()
+                strokeWidth = 0.8f
+                style = Paint.Style.STROKE
+            }
+
+            // A rotina fica aberta, abaixo da identificação. Quebramos cada
+            // instrução pelo espaço real para manter as traduções legíveis.
+            var linhaRotina = baseCabecalho + 15f
+            texto.typeface = Typeface.DEFAULT_BOLD
+            texto.textSize = 9.5f
+            cv.drawText(txtToRotina, esq, linhaRotina, texto)
+            texto.typeface = Typeface.DEFAULT
+            texto.textSize = 8.5f
+            listOf(txtToPasso1, txtToPasso2, txtToPasso3).forEach { passo ->
+                quebrarLinhas(passo, texto, dir - esq - 5f).forEach { linha ->
+                    linhaRotina += 11f
+                    cv.drawText(linha, esq + 5f, linhaRotina, texto)
+                }
+            }
+
+            val topoTabela = linhaRotina + 14f
+            val baseFaixa = topoTabela + 17f
+            val baseRotulos = baseFaixa + 29f
+            val fimTabela = A4_LONGO - MARGIN - 6f
+            val alturaLinha = (fimTabela - baseRotulos) / 20f
+            val larguraBloco = (dir - esq - 8f) / 2f
+            // Menos largura para o número e mais para as duas rubricas.
+            val proporcoes = floatArrayOf(0f, .07f, .165f, .26f, .355f, .45f, .64f, .82f, 1f)
+            val rotulos = colunasCabecalhoTimeOut()
+
+            fun centralizar(valor: String, x: Float, y: Float, corpo: Float,
+                            negrito: Boolean, cor: Int = Color.BLACK, largura: Float? = null) {
+                texto.typeface = if (negrito) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+                texto.textAlign = Paint.Align.CENTER
+                texto.textSize = corpo
+                texto.color = cor
+                if (largura != null && texto.measureText(valor) > largura) {
+                    texto.textSize *= largura / texto.measureText(valor)
+                }
+                val metricas = texto.fontMetrics
+                cv.drawText(valor, x, y - (metricas.ascent + metricas.descent) / 2f, texto)
+            }
+
+            fun caixa(x: Float, y: Float, lado: Float) {
+                cv.drawRect(x - lado / 2f, y - lado / 2f, x + lado / 2f, y + lado / 2f, caixas)
+            }
+
+            fun desenharBloco(x: Float, primeiraFracao: Int) {
+                val colunas = FloatArray(proporcoes.size) { x + proporcoes[it] * larguraBloco }
+                val direita = colunas.last()
+                fun centro(coluna: Int) = (colunas[coluna] + colunas[coluna + 1]) / 2f
+                fun largura(coluna: Int) = colunas[coluna + 1] - colunas[coluna]
+
+                fundo.color = 0xFF282828.toInt()
+                cv.drawRect(x, topoTabela, direita, baseFaixa, fundo)
+                centralizar("$primeiraFracao–${primeiraFracao + 19}", (x + direita) / 2f,
+                    (topoTabela + baseFaixa) / 2f, 9.5f, true, Color.WHITE)
+                fundo.color = 0xFFECECEC.toInt()
+                cv.drawRect(x, baseFaixa, direita, baseRotulos, fundo)
+
+                rotulos.forEachIndexed { coluna, linhas ->
+                    val centroY = (baseFaixa + baseRotulos) / 2f
+                    val larguraUtil = largura(coluna) - 3f
+                    linhas.forEachIndexed { i, linha ->
+                        val y = centroY + (i - (linhas.size - 1) / 2f) * 8f
+                        centralizar(linha, centro(coluna), y, 7.8f, true, largura = larguraUtil)
+                    }
+                }
+
+                for (i in 0 until 20) {
+                    val topo = baseRotulos + i * alturaLinha
+                    val base = topo + alturaLinha
+                    val meio = (topo + base) / 2f
+                    val fracao = primeiraFracao + i
+                    val ultima = fracao == timeOut.fracoesMax
+                    fundo.color = when {
+                        ultima -> VERMELHO_CLARO
+                        i % 2 == 1 -> 0xFFF7F7F7.toInt()
+                        else -> Color.WHITE
+                    }
+                    cv.drawRect(x, topo, direita, base, fundo)
+                    centralizar(fracao.toString(), centro(0), meio, 9.5f, true,
+                        if (ultima) VERMELHO_ESCURO else Color.BLACK, largura(0) - 2f)
+                    for (coluna in 1..4) {
+                        caixa(centro(coluna), meio, minOf(largura(coluna) * 0.68f, alturaLinha * 0.64f))
+                    }
+                    val ladoResposta = minOf(largura(5) * 0.29f, alturaLinha * 0.51f, 14f)
+                    val sim = colunas[5] + largura(5) * 0.26f
+                    val nao = colunas[5] + largura(5) * 0.74f
+                    val baseCaixa = base - 2.5f - ladoResposta / 2f
+                    centralizar(txtSim, sim, topo + 5.8f, 6.6f, false, largura = largura(5) * 0.44f)
+                    centralizar(txtNao, nao, topo + 5.8f, 6.6f, false, largura = largura(5) * 0.44f)
+                    caixa(sim, baseCaixa, ladoResposta)
+                    caixa(nao, baseCaixa, ladoResposta)
+                }
+                cv.drawRect(x, baseFaixa, direita, fimTabela, grade)
+                colunas.forEach { cv.drawLine(it, baseFaixa, it, fimTabela, grade) }
+                for (i in 0 until 20) {
+                    val y = baseRotulos + i * alturaLinha
+                    grade.strokeWidth = if (i % 5 == 0) 0.85f else 0.55f
+                    cv.drawLine(x, y, direita, y, grade)
+                }
+                grade.strokeWidth = 0.55f
+            }
+            desenharBloco(esq, 1)
+            desenharBloco(esq + larguraBloco + 8f, 21)
+            desenharRodape(cv, numero, dados.nomeClinica, A4_CURTO, A4_LONGO)
+        } finally {
+            doc.finishPage(page)
+        }
+    }
+
+    private fun colunasCabecalhoTimeOut(): List<List<String>> = listOf(
+        listOf(txtToColNum),
+        listOf(txtToColNome1, txtToColNome2, txtToColNome3),
+        listOf(txtToColFoto),
+        listOf(txtToColSitio1, txtToColSitio2),
+        listOf(txtToColFracao, txtToColFrac2, txtToColFrac3),
+        listOf(txtToColQueixa1, txtToColQueixa2),
+        listOf(txtToColAssinatura, "$txtToColTecnico 1"),
+        listOf(txtToColAssinatura, "$txtToColTecnico 2"))
+
     /** Página TIME-OUT — desenhada 1:1 sobre a geometria do modelo oficial
      *  (Letter 612x792 pt): etiqueta virtual + foto do rosto, médico/risco/
      *  precaução, sítio, rotina, grade de 40 frações e observações no rodapé. */
@@ -1007,18 +1748,30 @@ object PdfBuilder {
         // ficha deitada, ele empurraria o pé da página para fora do papel. O
         // rodapé fica fora do recuo (ver o restoreToCount antes dele).
         val salvoTO = cv.save()
-        cv.translate(margemExtraEsqPt + margemExtraTopoPt, 0f)
-        val mL = MARGIN; val mR = pw - MARGIN
+        val recuo = margemExtraEsqPt + margemExtraTopoPt
+        cv.translate(recuo, 0f)
+        val mL = MARGIN
+        val mR = pw - MARGIN
         val cinzaMedio = 0xFFD9D9D9.toInt()
         val cinzaClaro = 0xFFE8E8E8.toInt()
         val cinzaCelula = Color.parseColor("#CCEEEEEE")
-        val borda = Paint().apply { style = Paint.Style.STROKE; strokeWidth = 1f; color = 0xFFBBBBBB.toInt() }
+        val borda = Paint().apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 1f
+            color = 0xFFBBBBBB.toInt()
+        }
         val fundo = Paint().apply { style = Paint.Style.FILL }
         val txt = Paint().apply { isAntiAlias = true; color = Color.BLACK }
         fun texto(s: String, x: Float, y: Float, size: Float, bold: Boolean = false,
-                  align: Paint.Align = Paint.Align.LEFT, cor: Int = Color.BLACK) {
-            txt.textSize = size; txt.typeface = if (bold) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+                  align: Paint.Align = Paint.Align.LEFT, cor: Int = Color.BLACK, larguraMax: Float? = null,
+                  fonte: Typeface? = null) {
+            txt.textSize = size
+            txt.typeface = fonte ?: if (bold) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
             txt.textAlign = align; txt.color = cor
+            if (larguraMax != null) {
+                val largura = txt.measureText(s)
+                if (largura > larguraMax) txt.textSize *= larguraMax / largura
+            }
             cv.drawText(s, x, y, txt)
         }
         fun checkbox(cx: Float, cy: Float, lado: Float, marcado: Boolean) {
@@ -1036,118 +1789,83 @@ object PdfBuilder {
 
         // ===== Cabeçalho: TAGS de alerta (esq/centro) + logo 40pt (dir) =====
         val logoH = LOGO_ALTURA
-        val logoL = desenharLogoPadrao(cv, logo, mR.toFloat(), MARGIN)
-        run {
-            data class Tag(val texto: String, val c1: Int, val c2: Int, val corTxt: Int)
-            val ativos = mutableListOf<Tag>()
-            if (t.precaucaoContato) ativos.add(Tag(txtToPrecaucao, 0xFFFFB74D.toInt(), 0xFFF57C00.toInt(), Color.WHITE))
-            if (t.alergia == "SIM") ativos.add(Tag(txtToAlergia, 0xFFEF5350.toInt(), 0xFFC62828.toInt(), Color.WHITE))
-            if (t.riscoQueda) ativos.add(Tag(txtToRiscoQueda, 0xFFFFE082.toInt(), 0xFFFFC107.toInt(), Color.BLACK))
-            if (ativos.isNotEmpty()) {
-                val areaL = mL.toFloat()
-                val areaR = (logoL - 12f).coerceAtLeast(areaL + 120f)
-                val areaLivre = areaR - areaL
-                val tagH = 20f
-                var tagW = 168f
-                var gap: Float
-                var inicioX: Float
-                if (ativos.size == 3) {
-                    gap = (areaLivre - 3 * tagW) / 2f
-                    if (gap < 5f) {
-                        val fator = (areaLivre - 10f) / (3f * tagW)
-                        tagW *= fator; gap = 5f
-                    }
-                    inicioX = areaL
-                } else {
-                    gap = 20f
-                    val total = ativos.size * tagW + (ativos.size - 1) * gap
-                    inicioX = ((areaL + areaR) / 2f - total / 2f).coerceAtLeast(areaL)
-                }
-                val tagTop = MARGIN + (logoH - tagH) / 2f
-                ativos.forEachIndexed { idx, tag ->
-                    val l = inicioX + idx * (tagW + gap)
-                    val r = RectF(l, tagTop, l + tagW, tagTop + tagH)
-                    val pf = Paint().apply {
-                        isAntiAlias = true; style = Paint.Style.FILL
-                        shader = android.graphics.LinearGradient(r.left, r.top, r.left, r.bottom,
-                            tag.c1, tag.c2, android.graphics.Shader.TileMode.CLAMP)
-                    }
-                    cv.drawRoundRect(r, tagH / 2f, tagH / 2f, pf)
-                    var tf = 10f
-                    txt.textSize = tf; txt.typeface = Typeface.DEFAULT_BOLD
-                    while (txt.measureText(tag.texto) > tagW - 12f && tf > 6.5f) { tf -= 0.5f; txt.textSize = tf }
-                    texto(tag.texto, r.centerX(), r.centerY() + tf / 2.8f, tf, bold = true,
-                        align = Paint.Align.CENTER, cor = tag.corTxt)
-                }
-            }
-        }
+        val logoL = desenharLogoPadrao(cv, logo, mR, MARGIN)
+        val dirAvisos = (logoL - 12f).coerceAtLeast(mL + 120f)
+        desenharAvisosRisco(cv, avisosRisco(t), mL, dirAvisos, MARGIN + (logoH - 20f) / 2f, 20f)
 
         // ===== Topo: coluna esquerda (etiqueta) + foto do rosto (direita) =====
         val topoConteudo = MARGIN + logoH + 10f
         val alturaTopo = 150f
-        // Mesma régua da decisão de layout (TO_BLOCO_W): antes o limite era
-        // blocoW, e caixa e decisão discordavam em etiquetas largas.
-        // O QUADRO DA ETIQUETA, UM SO em qualquer configuracao.
-        //
-        // A escolha "fisica ou virtual" saiu. O quadro agora traz SEMPRE os
-        // dados do paciente dentro: quem usa etiqueta de papel cola por cima, e
-        // e para esse caso que existe a linha logo abaixo, repetindo o que a
-        // colagem encobre.
-        //
-        // A altura e limitada ao que a faixa de topo comporta MENOS a linha, de
-        // modo que o quadro nunca mais empurre a identificacao por cima do box
-        // de equipamento.
-        val etqW = larguraCaixaEtiqueta(etiquetaLarguraMm * MM_TO_PT)
-        val etqH = alturaCaixaEtiqueta(etiquetaAlturaMm * MM_TO_PT)
-        // BASE COMUM ao quadro e a foto do rosto. A linha corre sob os dois, e
-        // ancora-la no fim da faixa — em vez de na base do quadro — e o que faz
-        // a ficha sair igual com etiqueta de 30 ou de 70 mm.
-        val baseBloco = topoConteudo + alturaTopo - ALTURA_LINHA_IDS
-        desenharEtiquetaVirtual(cv,
-            RectF(mL, topoConteudo, mL + etqW, topoConteudo + etqH), dados)
-        desenharLinhaIdentificacao(cv, mL, baseBloco + 12f, (mR - mL).toFloat(), dados)
+        run {
+            // O traço ocupa o vão entre a faixa do logotipo e o começo da foto.
+            val yDivisoria = topoConteudo - 5f
+            val divisoria = Paint().apply { color = 0xFFBBBBBB.toInt(); strokeWidth = 1f }
+            cv.drawLine(mL, yDivisoria, mR.toFloat(), yDivisoria, divisoria)
 
-        // Foto do rosto: SEM borda; esquerda alinhada ao bloco 21-40 (máximo);
-        // encolhe se a etiqueta invadir; corte lateral central de até 25%.
-        val rosto = try { t.fotoRosto?.let { BitmapFactory.decodeFile(it.absolutePath) } } catch (_: Exception) { null }
-        if (rosto != null) {
-            // A FOTO COMECA NA BORDA DO BLOCO 21-40, sempre.
+            // Mesma régua da decisão de layout (TO_BLOCO_W): antes o limite era
+            // blocoW, e caixa e decisão discordavam em etiquetas largas.
+            // O QUADRO DA ETIQUETA, UM SO em qualquer configuracao.
             //
-            // Antes ela recuava quando as identificacoes ficavam ao LADO da
-            // etiqueta — o arranjo escolhido justamente com etiqueta pequena, e
-            // portanto o caso em que a foto do rosto mais encolhia sem motivo
-            // aparente. As identificacoes sairam de la: a coluna direita inteira
-            // e da foto.
-            val fotoL = col2L
-            // MESMA BASE DO QUADRO: a linha de identificacao corre sob os dois, e
-            // qualquer degrau entre eles apareceria bem em cima dela.
-            val dest = RectF(fotoL, topoConteudo, mR.toFloat(), baseBloco)
-            val escH = dest.height() / rosto.height
-            val wProj = rosto.width * escH
-            if (wProj >= dest.width()) {
-                val visW = dest.width() / escH
-                val cropFrac = (rosto.width - visW) / rosto.width
-                if (cropFrac <= 0.25f) {
-                    val x0 = ((rosto.width - visW) / 2f).toInt()
-                    drawBitmapArredondado(cv, rosto,
-                        android.graphics.Rect(x0, 0, (x0 + visW).toInt(), rosto.height),
-                        dest, paintFotoImpressao)
+            // A escolha "fisica ou virtual" saiu. O quadro agora traz SEMPRE os
+            // dados do paciente dentro: quem usa etiqueta de papel cola por cima, e
+            // e para esse caso que existe a linha logo abaixo, repetindo o que a
+            // colagem encobre.
+            //
+            // A altura e limitada ao que a faixa de topo comporta MENOS a linha, de
+            // modo que o quadro nunca mais empurre a identificacao por cima do box
+            // de equipamento.
+            val etqW = larguraCaixaEtiqueta(etiquetaLarguraMm * MM_TO_PT)
+            val etqH = alturaCaixaEtiqueta(etiquetaAlturaMm * MM_TO_PT)
+            // BASE COMUM ao quadro e a foto do rosto. A linha corre sob os dois, e
+            // ancora-la no fim da faixa — em vez de na base do quadro — e o que faz
+            // a ficha sair igual com etiqueta de 30 ou de 70 mm.
+            val baseBloco = topoConteudo + alturaTopo - ALTURA_LINHA_IDS
+            desenharEtiquetaVirtual(cv,
+                RectF(mL, topoConteudo, mL + etqW, topoConteudo + etqH), dados)
+            desenharLinhaIdentificacao(cv, mL, baseBloco + 12f, (mR - mL).toFloat(), dados)
+
+            // Foto do rosto: SEM borda; esquerda alinhada ao bloco 21-40 (máximo);
+            // encolhe se a etiqueta invadir; corte lateral central de até 25%.
+            val rosto = try { t.fotoRosto?.let { BitmapFactory.decodeFile(it.absolutePath) } } catch (_: Exception) { null }
+            if (rosto != null) {
+                // A FOTO COMECA NA BORDA DO BLOCO 21-40, sempre.
+                //
+                // Antes ela recuava quando as identificacoes ficavam ao LADO da
+                // etiqueta — o arranjo escolhido justamente com etiqueta pequena, e
+                // portanto o caso em que a foto do rosto mais encolhia sem motivo
+                // aparente. As identificacoes sairam de la: a coluna direita inteira
+                // e da foto.
+                val fotoL = col2L
+                // MESMA BASE DO QUADRO: a linha de identificacao corre sob os dois, e
+                // qualquer degrau entre eles apareceria bem em cima dela.
+                val dest = RectF(fotoL, topoConteudo, mR.toFloat(), baseBloco)
+                val escH = dest.height() / rosto.height
+                val wProj = rosto.width * escH
+                if (wProj >= dest.width()) {
+                    val visW = dest.width() / escH
+                    val cropFrac = (rosto.width - visW) / rosto.width
+                    if (cropFrac <= 0.25f) {
+                        val x0 = ((rosto.width - visW) / 2f).toInt()
+                        drawBitmapArredondado(cv, rosto,
+                            android.graphics.Rect(x0, 0, (x0 + visW).toInt(), rosto.height),
+                            dest, paintFotoImpressao)
+                    } else {
+                        val visW2 = rosto.width * 0.75f
+                        val x0 = ((rosto.width - visW2) / 2f).toInt()
+                        val src = android.graphics.Rect(x0, 0, (x0 + visW2).toInt(), rosto.height)
+                        val esc2 = minOf(dest.width() / visW2, dest.height() / rosto.height)
+                        val w = visW2 * esc2; val h = rosto.height * esc2
+                        drawBitmapArredondado(cv, rosto, src,
+                            RectF(dest.centerX() - w / 2, dest.centerY() - h / 2,
+                                  dest.centerX() + w / 2, dest.centerY() + h / 2), paintFotoImpressao)
+                    }
                 } else {
-                    val visW2 = rosto.width * 0.75f
-                    val x0 = ((rosto.width - visW2) / 2f).toInt()
-                    val src = android.graphics.Rect(x0, 0, (x0 + visW2).toInt(), rosto.height)
-                    val esc2 = minOf(dest.width() / visW2, dest.height() / rosto.height)
-                    val w = visW2 * esc2; val h = rosto.height * esc2
-                    drawBitmapArredondado(cv, rosto, src,
-                        RectF(dest.centerX() - w / 2, dest.centerY() - h / 2,
-                              dest.centerX() + w / 2, dest.centerY() + h / 2), paintFotoImpressao)
+                    drawBitmapArredondado(cv, rosto, null,
+                        RectF(dest.centerX() - wProj / 2, dest.top,
+                              dest.centerX() + wProj / 2, dest.bottom), paintFotoImpressao)
                 }
-            } else {
-                drawBitmapArredondado(cv, rosto, null,
-                    RectF(dest.centerX() - wProj / 2, dest.top,
-                          dest.centerX() + wProj / 2, dest.bottom), paintFotoImpressao)
+                rosto.recycle()
             }
-            rosto.recycle()
         }
 
         // ===== Linha 2: Equipamento + Médico (até o fim do bloco 1) | Sítio (bloco 2) =====
@@ -1183,8 +1901,21 @@ object PdfBuilder {
         val bandBot = bandTop + 34f
         fundo.color = cinzaClaro; cv.drawRect(mL, bandTop, mR.toFloat(), bandBot, fundo)
         cv.drawRect(mL, bandTop, mR.toFloat(), bandBot, borda)
-        texto("TIME-OUT", mL + 6f, bandTop + 23f, 19f, bold = true)
         val rotX = mL + 148f
+        run {
+            val titulo = context.getString(R.string.pdf_titulo_time_out)
+            val anton = fonteAntonPara(carregarFonteAnton(context), titulo)
+            val tituloX = mL + 6f
+            val pTitulo = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.BLACK
+                typeface = anton ?: Typeface.DEFAULT_BOLD
+                textSize = if (anton != null) 24f else 19f
+                val largura = measureText(titulo)
+                val larguraMax = rotX - tituloX - 8f
+                if (largura > larguraMax) textSize *= larguraMax / largura
+            }
+            cv.drawText(titulo, tituloX, baseDaTinta(pTitulo, titulo, bandTop, bandBot), pTitulo)
+        }
         texto(txtToRotina, rotX, bandTop + 8f, 6.5f, bold = true)
         texto(txtToPasso1, rotX + 2f, bandTop + 16f, 6.2f)
         texto(txtToPasso2, rotX + 2f, bandTop + 24f, 6.2f)
@@ -1240,15 +1971,7 @@ object PdfBuilder {
             pior do que estava, e a redução deixa de ser aceitável: é sinal de
             que o rótulo daquele idioma precisa ser encurtado na tradução.
          */
-        val colunasCabecalho = listOf(
-            listOf(txtToColNum),
-            listOf(txtToColNome1, txtToColNome2, txtToColNome3),
-            listOf(txtToColFoto),
-            listOf(txtToColSitio1, txtToColSitio2),
-            listOf(txtToColFracao, txtToColFrac2, txtToColFrac3),
-            listOf(txtToColQueixa1, txtToColQueixa2),
-            listOf(txtToColAssinatura, "$txtToColTecnico 1"),
-            listOf(txtToColAssinatura, "$txtToColTecnico 2"))
+        val colunasCabecalho = colunasCabecalhoTimeOut()
 
         val tamCabecalho = run {
             val larguras = cols(0f)
@@ -1401,7 +2124,8 @@ object PdfBuilder {
     private fun desenharCabecalhoCompleto(canvas: Canvas, dados: DadosCabecalho, logo: Bitmap?,
                                           titulo1: String = txtTitulo1,
                                           titulo2: String = txtTitulo2,
-                                          semPaciente: Boolean = false) {
+                                          semPaciente: Boolean = false,
+                                          fonteTitulo: Typeface) {
         val totalW = PAGE_WIDTH - MARGIN * 2
         val colDirW = totalW * 0.30f
         val topo = MARGIN
@@ -1467,16 +2191,9 @@ object PdfBuilder {
         val xDir = MARGIN + leftAreaW + 8f
         val rectDir = RectF(xDir, topo, xDir + colDirW, baseHeader)
 
-        val (baseTitulo1, baseTitulo2) = basesTituloCabecalho(topoLivre,
-            yIdsBase - capIds, capTitulo, ENTRELINHA_TITULO, linhasTitulo)
-
         desenharLogoPadrao(canvas, logo, rectDir.right, logoTopo, colDirW * 0.95f)
-
-        // Titulo de UMA linha (rubricario): a funcao ja o centra no vao, em
-        // baseTitulo1.
-        canvas.drawText(titulo1, rectDir.centerX(), baseTitulo1, paintTitulo)
-        if (linhasTitulo == 2)
-            canvas.drawText(titulo2, rectDir.centerX(), baseTitulo2, paintTitulo)
+        desenharTituloPadrao(canvas, titulo1, titulo2, fonteTitulo, rectDir,
+            topoLivre, yIdsBase - capIds)
 
 
         // Linha divisória.
@@ -1488,6 +2205,56 @@ object PdfBuilder {
         val paintLinha = Paint().apply { color = Color.parseColor("#BBBBBB"); strokeWidth = 1f }
         val yLinha = baseHeader + FOLGA_DIVISORIA
         canvas.drawLine(MARGIN, yLinha, PAGE_WIDTH - MARGIN, yLinha, paintLinha)
+    }
+
+    private fun carregarFonteAnton(context: Context): Typeface? =
+        runCatching { Typeface.createFromAsset(context.assets, "fonts/anton_regular.ttf") }.getOrNull()
+
+    /** Anton cobre os títulos latinos. Os demais usam a fonte nativa do idioma. */
+    private fun fonteAntonPara(anton: Typeface?, titulo: String): Typeface? =
+        anton?.takeIf { titulo.all { letra -> letra.code <= 0x024F || letra == '’' } }
+
+    /** Os títulos terminam na mesma margem direita do logotipo. */
+    private fun desenharTituloPadrao(canvas: Canvas, titulo1: String, titulo2: String,
+                                     fonte: Typeface, coluna: RectF, topoLivre: Float, baseLivre: Float) {
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0xFF333333.toInt()
+            typeface = fonte
+            textAlign = Paint.Align.RIGHT
+        }
+        fun corpoQueCabe(texto: String, corpo: Float): Float {
+            paint.textSize = corpo
+            val largura = paint.measureText(texto)
+            return if (largura > coluna.width()) corpo * coluna.width() / largura else corpo
+        }
+        val vao = baseLivre - topoLivre
+        if (titulo2.isBlank()) {
+            paint.textSize = corpoQueCabe(titulo1, CORPO_TITULO_MAIOR)
+            val (subida, descida) = alturaDaTinta(paint, titulo1)
+            paint.textSize *= ((vao - FOLGA_TITULO) / (subida + descida)).coerceIn(0f, 1f)
+            canvas.drawText(titulo1, coluna.right, baseDaTinta(paint, titulo1, topoLivre, baseLivre), paint)
+            return
+        }
+        val corpo1 = corpoQueCabe(titulo1, 18f)
+        val corpo2 = corpoQueCabe(titulo2, CORPO_TITULO_MAIOR)
+        paint.textSize = corpo1
+        val (cap1, desc1) = alturaDaTinta(paint, titulo1)
+        paint.textSize = corpo2
+        val (cap2, desc2) = alturaDaTinta(paint, titulo2)
+        val entreLinhas = 3f
+        val alturaTinta = cap1 + desc1 + cap2 + desc2
+        val escala = ((vao - FOLGA_TITULO - entreLinhas) / alturaTinta).coerceIn(0f, 1f)
+        val altura = alturaTinta * escala + entreLinhas
+        val base1 = topoLivre + (vao - altura) / 2f + cap1 * escala
+        paint.textSize = corpo1 * escala
+        canvas.drawText(titulo1, coluna.right, base1, paint)
+        paint.textSize = corpo2 * escala
+        canvas.drawText(titulo2, coluna.right, base1 + entreLinhas + (desc1 + cap2) * escala, paint)
+    }
+
+    private fun baseDaTinta(paint: Paint, texto: String, topo: Float, base: Float): Float {
+        val (subida, descida) = alturaDaTinta(paint, texto)
+        return (topo + base + subida - descida) / 2f
     }
 
     /**
@@ -1518,6 +2285,7 @@ object PdfBuilder {
 
     /** Passo entre as duas linhas do título. */
     private const val ENTRELINHA_TITULO = 18f
+    private const val CORPO_TITULO_MAIOR = 22f
     /** Sobra mínima do vão do título (somadas a de cima e a de baixo) quando a
      *  linha de identificação desce. */
     private const val FOLGA_TITULO = 8f
@@ -1549,14 +2317,18 @@ object PdfBuilder {
      * 16 pt isso vira 12 pt para uma tinta de 11,5, e o título sairia deslocado
      * conforme o idioma por uma conta de arredondamento.
      */
-    private fun alturaTintaTitulo(paint: Paint, texto: String): Float {
-        if (texto.isBlank()) return paint.textSize * CAP_RELATIVA
+    private fun alturaTintaTitulo(paint: Paint, texto: String): Float =
+        alturaDaTinta(paint, texto).first
+
+    private fun alturaDaTinta(paint: Paint, texto: String): Pair<Float, Float> {
+        if (texto.isBlank()) return paint.textSize * CAP_RELATIVA to 0f
         return try {
             val ampliado = Paint(paint).apply { textSize = paint.textSize * AMPLIACAO_MEDIDA }
             val r = android.graphics.Rect()
             ampliado.getTextBounds(texto, 0, texto.length, r)
-            capDeLimites(r.top, AMPLIACAO_MEDIDA, paint.textSize)
-        } catch (_: Exception) { paint.textSize * CAP_RELATIVA }
+            capDeLimites(r.top, AMPLIACAO_MEDIDA, paint.textSize) to
+                (r.bottom.coerceAtLeast(0) / AMPLIACAO_MEDIDA)
+        } catch (_: Exception) { paint.textSize * CAP_RELATIVA to 0f }
     }
 
     /** Converte o topo medido no corpo ampliado; topo não negativo = medida vazia. */
@@ -1767,7 +2539,8 @@ object PdfBuilder {
      * justamente a que a colagem faria desaparecer da folha.
      */
     private fun desenharLinhaIdentificacao(
-        canvas: Canvas, xEsq: Float, yBase: Float, largura: Float, dados: DadosCabecalho
+        canvas: Canvas, xEsq: Float, yBase: Float, largura: Float, dados: DadosCabecalho,
+        incluirDataSimulacao: Boolean = true
     ) {
         // TODOS OS CAMPOS DO QUADRO, na mesma ordem dele, mais a data.
         //
@@ -1791,8 +2564,8 @@ object PdfBuilder {
         }
         if (dados.prontuario.isNotBlank()) partes.add(txtRegistro to dados.prontuario)
         if (dados.sexo.isNotBlank()) partes.add(txtSexo to dados.sexo)
-        partes.add(txtDataSim.removeSuffix(":") to
-            SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault()).format(dados.dataSimulacao))
+        if (incluirDataSimulacao) partes.add(txtDataSim.removeSuffix(":") to dataSimulacaoFormatada(dados))
+        if (partes.isEmpty()) return
 
         // NEGRITO DE VERDADE no rotulo, com typeface bold e nao isFakeBoldText:
         // o negrito sintetico quase nao se distingue do valor neste corpo, e a
@@ -1861,6 +2634,9 @@ object PdfBuilder {
             }
         }
     }
+
+    private fun dataSimulacaoFormatada(dados: DadosCabecalho): String =
+        SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault()).format(dados.dataSimulacao)
 
     /** Quebra um texto em várias linhas que caibam em maxW (por palavras; se uma
      *  palavra isolada não couber, quebra por caracteres). */
@@ -2645,6 +3421,7 @@ object PdfBuilder {
         val w = paint.measureText(texto)
         canvas.drawText(texto, (pageW - w) / 2f, (pageH - 12).toFloat(), paint)
     }
+
 
     /** Corpo do rodapé: 9 pt, ou o que couber em [larguraMax], com piso de 6,5 pt. */
     internal fun corpoRodape(larguraEm9pt: Float, larguraMax: Float): Float =

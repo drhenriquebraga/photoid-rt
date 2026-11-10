@@ -316,19 +316,21 @@ class EditarPacienteActivity : com.radioterapia.ai.BaseActivity() {
             fotos.add(f.arquivoLocal); rotulos.add("Acessório." + (i + 1)) }
         if (fotos.isEmpty()) return
 
-        // Remove os PDFs antigos DESTA simulação (traziam o nome anterior). Só
-        // desta: as simulações dividem a pasta, e a regra de NomeArquivo separa
-        // pela marca no nome, nos dois esquemas.
-        dir.listFiles()?.filter { f ->
+        // O protocolo pode apontar para um PDF que deixou de ser legível.
+        // Nesse caso, a ficha anterior continua na pasta.
+        val antigas = dir.listFiles()?.filter { f ->
             f.isFile && com.radioterapia.ai.util.NomeArquivo
                 .ehFichaDaSimulacao(f.name, sim.numeroSimulacao)
-        }?.forEach { it.delete() }
+        }.orEmpty()
 
         val config = com.radioterapia.ai.AppConfig(this)
         // Gravada na pasta do paciente: nome com as iniciais do nome NOVO.
-        val saida = java.io.File(dir, com.radioterapia.ai.util.NomeArquivo.montar(
-            nome, com.radioterapia.ai.util.NomeArquivo.Tipo.FICHA, sim.numeroSimulacao,
-            System.currentTimeMillis(), 1, "pdf"))
+        val instante = System.currentTimeMillis()
+        val saida = generateSequence(1) { it + 1 }.map { indice ->
+            java.io.File(dir, com.radioterapia.ai.util.NomeArquivo.montar(
+                nome, com.radioterapia.ai.util.NomeArquivo.Tipo.FICHA, sim.numeroSimulacao,
+                instante, indice, "pdf"))
+        }.first { !it.exists() }
         val dados = com.radioterapia.ai.pdf.PdfBuilder.DadosCabecalho(
             nomePaciente = nome,
             nascimento = nasc,
@@ -360,7 +362,9 @@ class EditarPacienteActivity : com.radioterapia.ai.BaseActivity() {
             observacoes = com.radioterapia.ai.util.ObsStore.ler(dir, sim.numeroSimulacao),
             timeOut = timeOut,
             margemImpressaoMm = config.pdfMargemMm,
-            protocoloId = toReg?.protocoloId.orEmpty())
+            protocoloId = com.radioterapia.ai.util.TimeOutStore
+                .lerProtocolo(dir, sim.numeroSimulacao, toReg).orEmpty())
+        antigas.forEach { it.delete() }
     }
 
     /** CRIAR NOVO: mantém o cadastro antigo (com as fotos) e cria o novo registro.

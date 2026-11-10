@@ -1,6 +1,9 @@
 package com.radioterapia.ai.sync
 
 import android.content.Context
+import com.radioterapia.ai.R
+import com.radioterapia.ai.csv.BasePacientesInstitucional
+import com.radioterapia.ai.sync.destino.DestinoSmb
 import com.radioterapia.ai.sync.destino.Destinos
 import com.radioterapia.ai.transfer.CopiaConfiguracao
 import com.radioterapia.ai.update.BackupPreAtualizacao
@@ -89,6 +92,8 @@ class MotorSync(private val context: Context) {
         REMOVIDO,
         /** Destino trocado: para sem marcar — o índice agora é do destino novo. */
         DESTINO_TROCADO,
+        /** Integração SPEECH alterada: o próximo envio precisa resolver a pasta de novo. */
+        ROTEAMENTO_TROCADO,
     }
 
     /**
@@ -163,7 +168,7 @@ class MotorSync(private val context: Context) {
                 val atualizados = store.listar().map { p ->
                     val r = resumos.firstOrNull { it.perfil == p.id } ?: return@map p
                     val varrido = perfis.firstOrNull { it.id == p.id } ?: return@map p
-                    if (r.interrompido || !mesmoDestino(varrido, p)) return@map p
+                    if (r.interrompido || vigencia(varrido, p) != Vigencia.VALE) return@map p
                     p.copy(
                         ultimaSincronizacao = if (r.erro.isEmpty()) System.currentTimeMillis()
                                               else p.ultimaSincronizacao,
@@ -227,10 +232,12 @@ class MotorSync(private val context: Context) {
      */
     fun conferirPasta(pasta: File): Conferencia {
         if (!pasta.isDirectory) return Conferencia(0, 0)
-        val raizAbs = StorageLocal.base(context).absolutePath
+        val raiz = StorageLocal.base(context)
+        val raizAbs = raiz.absolutePath
+        val prefixoPhotos = File(raiz, "PHOTOS").absolutePath + File.separator
         val indices = PerfilStore(context).listar()
             .filter { it.ativo && it.utilizavel() }
-            .map { IndiceEnviados(context, it.id) }
+            .map { it to IndiceEnviados(context, it.id) }
         val liberadas = arquivadasLiberadas()
         var total = 0
         var pendentes = 0
@@ -241,8 +248,12 @@ class MotorSync(private val context: Context) {
             .forEach { f ->
                 if (!arquivoElegivel(f.name, f.length())) return@forEach
                 val rel = chaveRelativa(raizAbs, f.absolutePath) ?: return@forEach
+                val emPhotos = f.absolutePath.startsWith(prefixoPhotos)
+                val pastaRel = rel.substringBeforeLast('/', "")
+                val aplicaveis = indices.filter { (p, _) -> pastaEnviavel(p, emPhotos, pastaRel, f.name) }
+                if (indices.isNotEmpty() && aplicaveis.isEmpty()) return@forEach
                 total++
-                if (indices.isEmpty() || indices.any { !it.jaEnviado(rel, f) }) pendentes++
+                if (aplicaveis.isEmpty() || aplicaveis.any { (_, i) -> !i.jaEnviado(rel, f) }) pendentes++
             }
 
         return Conferencia(total, pendentes)
@@ -274,9 +285,13 @@ class MotorSync(private val context: Context) {
      * perfil até o fim da lista: o resto só é contado, pelo índice.
      */
     private fun sincronizar(perfil: PerfilSync, store: PerfilStore,
-                            arquivos: List<Local>, fim: Long, seguir: () -> Boolean): Resumo {
+                            locais: List<Local>, fim: Long, seguir: () -> Boolean): Resumo {
+        val arquivos = locais.filter { pastaEnviavel(perfil, it.emPhotos, it.pasta, it.nome) }
         val indice = IndiceEnviados(context, perfil.id)
         val destino = Destinos.criar(context, perfil, store.senha(perfil.id))
+        val baseInstitucional = if (perfil.usaIntegracaoSpeech()) {
+            BasePacientesInstitucional.paraPerfil(context, perfil)
+        } else null
         var enviados = 0
         var jaEstavam = 0
         var pendentes = 0
@@ -306,7 +321,7 @@ class MotorSync(private val context: Context) {
                     when (vigenciaAtual()) {
                         Vigencia.VALE -> {}
                         Vigencia.DESTINO_TROCADO -> return destinoTrocado(perfil, arquivos)
-                        Vigencia.DESATIVADO, Vigencia.REMOVIDO -> {
+                        Vigencia.DESATIVADO, Vigencia.REMOVIDO, Vigencia.ROTEAMENTO_TROCADO -> {
                             semRede = true
                             interrompido = true
                         }
@@ -324,7 +339,20 @@ class MotorSync(private val context: Context) {
                     continue
                 }
 
-                val r = destino.enviar(a.arquivo, a.pasta, a.nome)
+                val r = if (destino is DestinoSmb && perfil.usaIntegracaoSpeech() &&
+                    a.emPhotos && a.pasta.isNotEmpty()) {
+                    val id = PastaPacienteSmb.identificar(a.pasta.substringBefore('/'))
+                    val cadastro = id?.let { baseInstitucional?.buscarParaRoteamento(it.prontuario) }
+                    if (id != null && cadastro != null &&
+                        (id.prontuario != cadastro.prontuario ||
+                            !PastaPacienteSmb.nomesEquivalentes(id.nome, cadastro.nome))) {
+                        DestinoSync.Resultado.falha(context.getString(R.string.speech_conflito))
+                    } else {
+                        destino.enviarPaciente(a.arquivo, a.pasta, a.nome, pastaInstitucional = cadastro?.pasta)
+                    }
+                } else {
+                    destino.enviar(a.arquivo, a.pasta, a.nome)
+                }
                 when {
                     r.sucesso -> {
                         // Conferir e marcar num passo só, sob a trava da tela:
@@ -338,6 +366,11 @@ class MotorSync(private val context: Context) {
                         when (v) {
                             Vigencia.VALE -> enviados++
                             Vigencia.DESTINO_TROCADO -> return destinoTrocado(perfil, arquivos)
+                            Vigencia.ROTEAMENTO_TROCADO -> {
+                                pendentes++
+                                semRede = true
+                                interrompido = true
+                            }
                             Vigencia.DESATIVADO, Vigencia.REMOVIDO -> {
                                 enviados++
                                 semRede = true
@@ -367,7 +400,11 @@ class MotorSync(private val context: Context) {
         // presente no índice em memória, carregado antes de a tela trocar o
         // destino, ele termina sem ter conferido nada, e o resumo diria
         // "tudo enviado" ao destino novo, cujo índice foi zerado.
-        if (vigenciaAtual() == Vigencia.DESTINO_TROCADO) return destinoTrocado(perfil, arquivos)
+        when (vigenciaAtual()) {
+            Vigencia.DESTINO_TROCADO -> return destinoTrocado(perfil, arquivos)
+            Vigencia.ROTEAMENTO_TROCADO -> interrompido = true
+            else -> {}
+        }
 
         return Resumo(perfil.id, enviados, jaEstavam, pendentes, erro, interrompido)
     }
@@ -395,8 +432,9 @@ class MotorSync(private val context: Context) {
         val arquivos = listarLocais()
         return perfis.map { p ->
             val indice = IndiceEnviados(context, p.id)
-            val ja = arquivos.count { indice.jaEnviado(it.relativo, it.arquivo) }
-            Resumo(p.id, jaEstavam = ja, pendentes = arquivos.size - ja, emAndamento = emAndamento)
+            val aplicaveis = arquivos.filter { pastaEnviavel(p, it.emPhotos, it.pasta, it.nome) }
+            val ja = aplicaveis.count { indice.jaEnviado(it.relativo, it.arquivo) }
+            Resumo(p.id, jaEstavam = ja, pendentes = aplicaveis.size - ja, emAndamento = emAndamento)
         }
     }
 
@@ -411,7 +449,8 @@ class MotorSync(private val context: Context) {
      * comparação, um arquivo regravado no meio da ordenação faria o comparador
      * se contradizer, e a ordenação do Java lança exceção quando isso acontece.
      */
-    private data class Local(val arquivo: File, val relativo: String, val mtime: Long) {
+    private data class Local(val arquivo: File, val relativo: String, val mtime: Long,
+                             val emPhotos: Boolean) {
         val pasta: String get() = relativo.substringBeforeLast('/', "")
         val nome: String get() = relativo.substringAfterLast('/')
     }
@@ -446,6 +485,7 @@ class MotorSync(private val context: Context) {
         val agora = System.currentTimeMillis()
         val achados = mutableListOf<Local>()
         val raizAbs = raiz.absolutePath
+        val prefixoPhotos = File(raiz, "PHOTOS").absolutePath + File.separator
         val liberadasAntes = arquivadasLiberadas()
 
         raiz.walkTopDown()
@@ -463,7 +503,7 @@ class MotorSync(private val context: Context) {
                 // por rename, já completa, e o temporário dela é pulado pelo
                 // filtro de arquivo. Isenta, ela sobe na mesma rodada.
                 if (!ehCopiaConfiguracao(rel) && agora - mtime < JANELA_FRESCOR_MS) return@forEach
-                achados.add(Local(f, rel, mtime))
+                achados.add(Local(f, rel, mtime, f.absolutePath.startsWith(prefixoPhotos)))
             }
 
         val liberadas = liberadasAntes && arquivadasLiberadas()
@@ -567,7 +607,8 @@ class MotorSync(private val context: Context) {
          *
          * Só os campos que dizem ONDE o arquivo cai. Nome, usuário, porta,
          * protocolo SMB e o próprio interruptor do perfil não mudam a pasta de
-         * destino, e trocá-los não faz o acervo subir de novo.
+         * destino, e trocá-los não faz o acervo subir de novo. Alterar a integração
+         * SPEECH também preserva o índice: só os próximos envios usam a nova regra.
          */
         internal fun mesmoDestino(a: PerfilSync, b: PerfilSync): Boolean =
             a.tipo == b.tipo && a.host == b.host && a.share == b.share &&
@@ -587,6 +628,7 @@ class MotorSync(private val context: Context) {
         internal fun vigencia(inicial: PerfilSync, atual: PerfilSync?): Vigencia = when {
             atual == null -> Vigencia.REMOVIDO
             !mesmoDestino(inicial, atual) -> Vigencia.DESTINO_TROCADO
+            inicial.usaIntegracaoSpeech() != atual.usaIntegracaoSpeech() -> Vigencia.ROTEAMENTO_TROCADO
             inicial.ativo && !atual.ativo -> Vigencia.DESATIVADO
             else -> Vigencia.VALE
         }
@@ -720,6 +762,17 @@ class MotorSync(private val context: Context) {
          */
         internal fun semPrefixoPhotos(relativo: String): String =
             if (relativo.startsWith("PHOTOS/")) relativo.removePrefix("PHOTOS/") else relativo
+
+        /** O Microfone publica SPEECH e o exportador institucional publica a base comum. */
+        internal fun pastaEnviavel(perfil: PerfilSync, emPhotos: Boolean, pasta: String, nome: String = ""): Boolean {
+            if (perfil.tipo != PerfilSync.Tipo.SMB) return true
+            if (emPhotos) {
+                return !pasta.substringAfter('/', "").substringBefore('/')
+                    .startsWith("SPEECH [", ignoreCase = true)
+            }
+            return !pasta.equals("DATABASE", ignoreCase = true) ||
+                !nome.equals("base_pacientes.csv", ignoreCase = true)
+        }
 
         /**
          * A chave de um arquivo no índice de enviados e o caminho dele no

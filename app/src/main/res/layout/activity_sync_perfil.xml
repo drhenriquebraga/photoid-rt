@@ -209,6 +209,17 @@
             <TextView android:id="@+id/tipDirect" style="@style/DicaBotao" />
         </LinearLayout>
 
+        <LinearLayout android:id="@+id/blocoIntegracaoSpeech"
+            android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:orientation="vertical" android:visibility="gone">
+            <CheckBox android:id="@+id/chkSyncIntegracaoSpeech"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content" android:minHeight="48dp"
+                android:text="@string/sync_f_speech"
+                android:textSize="13sp" android:textColor="@color/text_primary" />
+            <TextView style="@style/SectionDesc" android:text="@string/sync_speech_note" />
+        </LinearLayout>
+
         <View style="@style/SeparadorFino" />
 
         <!-- ================= TESTE ================= -->

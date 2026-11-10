@@ -11,6 +11,16 @@ interface PatientDao {
     @Query("SELECT * FROM csv_patients WHERE prontuario = :prontuario LIMIT 1")
     suspend fun buscarPorProntuario(prontuario: String): PatientEntity?
 
+    @Query("""
+        SELECT * FROM csv_patients
+        WHERE (:prontuario <> '' AND prontuario = :prontuario)
+           OR (:nomeSemEspacos <> '' AND replace(replace(nomeSearch, ' ', ''), char(9), '') = :nomeSemEspacos)
+           OR (:nascimentoDmy <> '' AND replace(replace(replace(trim(nascimento), '/', ''), '-', ''), '.', '')
+                 IN (:nascimentoDmy, :nascimentoYmd))
+    """)
+    suspend fun candidatosIdentificacao(prontuario: String, nomeSemEspacos: String,
+                                        nascimentoDmy: String, nascimentoYmd: String): List<PatientEntity>
+
     /**
      * Busca difusa: aceita match parcial no prontuário (typos comuns).
      * Limita a 10 sugestões.

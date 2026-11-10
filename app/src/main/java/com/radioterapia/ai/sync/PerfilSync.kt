@@ -52,6 +52,8 @@ data class PerfilSync(
      * destino — e o erro aponta a pasta errada.
      */
     val injecaoDireta: Boolean = true,
+    /** Pasta de paciente compartilhada com o Microfone RT em SMB3 cifrado. */
+    val integracaoSpeech: Boolean = false,
 
     // ---- WebDAV
     /** URL completa da pasta de destino, com esquema. Ex.: `https://nas/dav/rt/`. */
@@ -75,6 +77,8 @@ data class PerfilSync(
 ) {
 
     enum class Tipo { SMB, WEBDAV, FTP, SFTP, SAF }
+
+    fun usaIntegracaoSpeech(): Boolean = integracaoSpeech && suportaIntegracaoSpeech(tipo, protocolo)
 
     /** Porta padrão quando [porta] é 0. SAF e WebDAV não usam porta própria. */
     fun portaEfetiva(): Int = if (porta > 0) porta else when (tipo) {
@@ -123,6 +127,7 @@ data class PerfilSync(
         put("share", share)
         put("dominio", dominio)
         put("injecaoDireta", injecaoDireta)
+        put("integracaoSpeech", usaIntegracaoSpeech())
         put("urlBase", urlBase)
         put("safUri", safUri)
         put("caminhoRemoto", caminhoRemoto)
@@ -131,6 +136,9 @@ data class PerfilSync(
     }
 
     companion object {
+        internal fun suportaIntegracaoSpeech(tipo: Tipo?, protocolo: String?): Boolean =
+            tipo == Tipo.SMB && "SMB3".equals(protocolo, ignoreCase = true)
+
         fun deJson(o: JSONObject): PerfilSync = PerfilSync(
             id = o.optString("id"),
             nome = o.optString("nome"),
@@ -143,11 +151,16 @@ data class PerfilSync(
             share = o.optString("share"),
             dominio = o.optString("dominio"),
             injecaoDireta = o.optBoolean("injecaoDireta", true),
+            integracaoSpeech = o.optBoolean("integracaoSpeech", false),
             urlBase = o.optString("urlBase"),
             safUri = o.optString("safUri"),
             caminhoRemoto = o.optString("caminhoRemoto"),
             ultimaSincronizacao = o.optLong("ultimaSincronizacao", 0L),
             ultimoErro = o.optString("ultimoErro"),
-        )
+        ).let { perfil ->
+            if (perfil.integracaoSpeech && !perfil.usaIntegracaoSpeech())
+                perfil.copy(integracaoSpeech = false)
+            else perfil
+        }
     }
 }

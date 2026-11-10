@@ -3,6 +3,7 @@ package com.radioterapia.ai.util
 import android.content.Context
 import android.os.Build
 import android.os.Environment
+import com.radioterapia.ai.BuildConfig
 import java.io.File
 
 /**
@@ -49,12 +50,14 @@ object StorageLocal {
 
     /** true se podemos gravar na raiz do armazenamento (All files access). */
     fun temAcessoTotal(): Boolean =
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) Environment.isExternalStorageManager()
+        if (BuildConfig.CONSULTA_VOZ) false
+        else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) Environment.isExternalStorageManager()
         else true  // < Android 11 usa WRITE_EXTERNAL_STORAGE
 
     /** Pasta base PhotoID_RT. Ordem: pasta escolhida pelo usuário → raiz do
      *  armazenamento interno → (fallback sem permissão) pasta interna do app. */
     fun base(context: Context): File {
+        if (BuildConfig.CONSULTA_VOZ) return File(context.filesDir, "PhotoID_RT")
         val custom = try { com.radioterapia.ai.AppConfig(context).pastaBaseCustom } catch (_: Exception) { "" }
         if (custom.isNotBlank()) return File(custom)
         return if (temAcessoTotal()) File(Environment.getExternalStorageDirectory(), "PhotoID_RT")
@@ -94,7 +97,7 @@ object StorageLocal {
     fun emPastaPrivada(context: Context): Boolean = try {
         val custom = try { com.radioterapia.ai.AppConfig(context).pastaBaseCustom }
                      catch (_: Exception) { "" }
-        if (custom.isNotBlank()) false else !temAcessoTotal()
+        BuildConfig.CONSULTA_VOZ || (custom.isBlank() && !temAcessoTotal())
     } catch (_: Exception) { false }
 
     /** Converte /storage/emulated/0/... em "Armazenamento interno/..." (mais claro ao usuário). */
@@ -106,7 +109,7 @@ object StorageLocal {
 
     /** Abre a tela do sistema para o usuário conceder "Acesso a todos os arquivos". */
     fun pedirAcessoTotal(activity: android.app.Activity) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
+        if (BuildConfig.CONSULTA_VOZ || Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
         try {
             val it = android.content.Intent(
                 android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,

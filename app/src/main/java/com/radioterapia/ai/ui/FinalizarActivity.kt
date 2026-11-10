@@ -224,8 +224,7 @@ class FinalizarActivity : com.radioterapia.ai.BaseActivity() {
         ligarCoresDosAlertas()
 
         // ===== TIME-OUT: rotina da clínica (config). Sítio é OPCIONAL. =====
-        findViewById<View>(R.id.layoutTimeOutCampos).visibility =
-            if (config.pdfIncluiTimeOut) View.VISIBLE else View.GONE
+        atualizarVisibilidadeTimeOut()
         // Seleção "dropdown-first": o 1º toque abre a lista (a rotina); digitar um
         // valor fora dela é a exceção, pelo item "✏︎ Digitar outro…" do dropdown.
         val actSit = findViewById<android.widget.AutoCompleteTextView>(R.id.actTimeoutSitio)
@@ -344,16 +343,17 @@ class FinalizarActivity : com.radioterapia.ai.BaseActivity() {
         btnConfirmar.isEnabled = false
         CoroutineScope(Dispatchers.Main).launch {
             try {
-                val (gravado, obsGravada) = withContext(Dispatchers.IO) {
+                val (gravado, obsGravada, protocoloGravado) = withContext(Dispatchers.IO) {
                     val pasta = StorageLocal.resolverPastaSim(
                         this@FinalizarActivity, nome, numSim, nomePastaPac, prontuario)
-                    com.radioterapia.ai.util.TimeOutStore.ler(pasta, numSim) to
-                        com.radioterapia.ai.util.ObsStore.ler(pasta, numSim)
+                    val timeOut = TimeOutStore.ler(pasta, numSim)
+                    Triple(timeOut, com.radioterapia.ai.util.ObsStore.ler(pasta, numSim),
+                        TimeOutStore.lerProtocolo(pasta, numSim, timeOut))
                 }
                 if (!isFinishing && !isDestroyed) {
                     val agora = camposDaTela()
                     mostrarCampos(PrefillEdicao.aplicar(antes, agora, gravado, obsGravada,
-                        maxFracoes()), agora)
+                        maxFracoes(), protocoloGravado), agora)
                     cargaEdicaoFeita = true
                 }
             } catch (_: Exception) {
@@ -616,6 +616,11 @@ class FinalizarActivity : com.radioterapia.ai.BaseActivity() {
     // ============= EXECUÇÃO =============
 
     private fun executarFinalizacao() {
+        if (patientCache.temConflitoNaChaveDeSimulacao(sessionManager.nomePaciente, sessionManager.prontuario)) {
+            mostrarDialogPintado(androidx.appcompat.app.AlertDialog.Builder(this)
+                .setMessage(R.string.patient_simulation_conflict).setPositiveButton(R.string.ok, null))
+            return
+        }
         // Espaço em disco: sem folga, a cópia das fotos e o PDF falhariam no meio
         // (simulação corrompida). Melhor avisar antes de começar.
         if (!com.radioterapia.ai.util.StorageLocal.temEspacoMinimo(this)) {
@@ -737,17 +742,21 @@ class FinalizarActivity : com.radioterapia.ai.BaseActivity() {
                 val okObs = withContext(Dispatchers.IO) {
                     com.radioterapia.ai.util.ObsStore.gravar(pastaSim, numSim, obsTexto)
                 }
+                val okProtocolo = withContext(Dispatchers.IO) {
+                    TimeOutStore.gravarProtocolo(pastaSim, numSim, protocoloUi)
+                }
                 // Falha de gravação clínica NÃO é silenciosa: entra na lista de
                 // erros que o resultado mostra e vira linha no log de auditoria.
                 val errosClinicos = mutableListOf<String>()
                 if (!okTimeOut) errosClinicos.add(getString(R.string.err_timeout_save))
                 if (!okObs) errosClinicos.add(getString(R.string.err_obs_save))
+                if (!okProtocolo) errosClinicos.add(getString(R.string.err_prot_save))
                 if (errosClinicos.isNotEmpty()) withContext(Dispatchers.IO) {
                     com.radioterapia.ai.audit.AuditLogger(this@FinalizarActivity).registrar(
                         com.radioterapia.ai.audit.AuditLogger.Tipo.ERROR,
                         "Falha ao gravar dados da simulacao",
                         mapOf("pasta" to pastaSim.absolutePath,
-                              "timeout_ok" to okTimeOut, "obs_ok" to okObs))
+                              "timeout_ok" to okTimeOut, "obs_ok" to okObs, "protocolo_ok" to okProtocolo))
                 }
                 timeOutSelecionado?.equipamento?.takeIf { it.isNotBlank() }?.let {
                     patientCache.atualizarEquipamento(nome, it, sessionManager.prontuario)
@@ -1287,7 +1296,7 @@ class FinalizarActivity : com.radioterapia.ai.BaseActivity() {
     /** Time-Out pela CONFIGURAÇÃO da clínica (null = página desativada).
      *  Médico vem do cadastro do paciente; sítio é opcional. */
     private fun montarTimeOut(): com.radioterapia.ai.pdf.PdfBuilder.DadosTimeOut? {
-        if (!config.pdfIncluiTimeOut) return null
+        if (!incluiTimeOutParaFicha()) return null
         val med = findViewById<android.widget.AutoCompleteTextView>(R.id.actTimeoutMedico)
             .text.toString().trim()
         val sit = findViewById<android.widget.AutoCompleteTextView>(R.id.actTimeoutSitio)
@@ -1325,6 +1334,14 @@ class FinalizarActivity : com.radioterapia.ai.BaseActivity() {
     /** Protocolo escolhido para esta simulação. Vazio = nenhum marcado. */
     private var protocoloEscolhido: String = ""
 
+    private fun incluiTimeOutParaFicha(): Boolean = config.pdfIncluiTimeOut ||
+        PdfBuilder.modeloExigeTimeOut(this, protocoloEscolhido)
+
+    private fun atualizarVisibilidadeTimeOut() {
+        findViewById<View>(R.id.layoutTimeOutCampos).visibility =
+            if (incluiTimeOutParaFicha()) View.VISIBLE else View.GONE
+    }
+
     /**
      * Miniaturas dos protocolos, com um marcador acima de cada uma.
      *
@@ -1350,6 +1367,7 @@ class FinalizarActivity : com.radioterapia.ai.BaseActivity() {
         if (todos.size <= 1) {
             bloco.visibility = View.GONE
             protocoloEscolhido = todos.firstOrNull()?.id.orEmpty()
+            atualizarVisibilidadeTimeOut()
             return
         }
         bloco.visibility = View.VISIBLE
@@ -1417,9 +1435,11 @@ class FinalizarActivity : com.radioterapia.ai.BaseActivity() {
                 // miniatura é o que se vê de longe; o marcador diz o estado.
                 protocoloEscolhido = if (marca.isChecked) p.id else ""
                 atualizarRealceProtocolos(faixa, todos)
+                atualizarVisibilidadeTimeOut()
             }
         }
         atualizarRealceProtocolos(faixa, todos)
+        atualizarVisibilidadeTimeOut()
     }
 
     private fun atualizarRealceProtocolos(
@@ -1655,8 +1675,7 @@ class FinalizarActivity : com.radioterapia.ai.BaseActivity() {
         layoutResultado.visibility = View.GONE
         layoutStatusFin.visibility = View.GONE
         layoutAcoes.visibility = View.GONE
-        findViewById<View>(R.id.layoutTimeOutCampos).visibility =
-            if (config.pdfIncluiTimeOut) View.VISIBLE else View.GONE
+        atualizarVisibilidadeTimeOut()
         findViewById<View>(R.id.layoutObservacao).visibility = View.VISIBLE
         findViewById<View>(R.id.layoutFracoes).visibility = View.VISIBLE
         configurarFracoes()
@@ -1746,7 +1765,7 @@ class FinalizarActivity : com.radioterapia.ai.BaseActivity() {
             nascimentoFinalizado,
             com.radioterapia.ai.i18n.LocaleManager.obterIdiomaAtual(this))
         val idsFin = idsExtrasFinalizados.map { PdfBuilder.IdExtra(it.first, it.second) }
-        val incluiTimeOut = config.pdfIncluiTimeOut
+        val incluiTimeOut = incluiTimeOutParaFicha()
         travarAcoesDaEdicao(true)
         CoroutineScope(Dispatchers.Main).launch {
             try {
@@ -1836,8 +1855,9 @@ class FinalizarActivity : com.radioterapia.ai.BaseActivity() {
                     // Imprimir usam. A da pasta do paciente — a que a sincronia
                     // leva e que o carrossel e o Histórico reimprimem — ficaria
                     // com os dados de antes, com o mesmo nome da nova.
-                    if (atualizarFichaNaPasta(pdf, numFin, pastaFin)) Regravacao.OK
-                    else Regravacao.PASTA_FALHOU
+                    if (!atualizarFichaNaPasta(pdf, numFin, pastaFin)) Regravacao.PASTA_FALHOU
+                    else if (!TimeOutStore.gravarProtocolo(pastaReal, numFin, protocoloUi)) Regravacao.PROTOCOLO_FALHOU
+                    else Regravacao.OK
                 }
                 travarAcoesDaEdicao(false)
                 // Falha ao gravar observação ou Time-Out deixa a tela em edição,
@@ -1856,6 +1876,7 @@ class FinalizarActivity : com.radioterapia.ai.BaseActivity() {
                         Regravacao.SEM_SIMULACAO -> getString(R.string.sim_not_found)
                         Regravacao.OBS_FALHOU -> getString(R.string.err_obs_save)
                         Regravacao.TIMEOUT_FALHOU -> getString(R.string.err_timeout_save)
+                        Regravacao.PROTOCOLO_FALHOU -> getString(R.string.err_prot_save)
                     },
                     android.widget.Toast.LENGTH_LONG).show()
             } catch (e: Exception) {
@@ -1868,7 +1889,7 @@ class FinalizarActivity : com.radioterapia.ai.BaseActivity() {
     }
 
     /** Desfecho de "Salvar alterações". */
-    private enum class Regravacao { OK, PASTA_FALHOU, SEM_SIMULACAO, OBS_FALHOU, TIMEOUT_FALHOU }
+    private enum class Regravacao { OK, PASTA_FALHOU, SEM_SIMULACAO, OBS_FALHOU, TIMEOUT_FALHOU, PROTOCOLO_FALHOU }
 
     /**
      * Põe a ficha regenerada na pasta do paciente, no lugar das fichas desta
@@ -2559,7 +2580,7 @@ internal object PrefillEdicao {
      *   fora dela é trazido para dentro.
      */
     fun aplicar(antes: Campos, agora: Campos, gravado: TimeOutStore.Registro?,
-                obsGravada: String, maxFracoes: Int): Campos {
+                obsGravada: String, maxFracoes: Int, protocoloGravado: String? = gravado?.protocoloId): Campos {
         fun texto(a: String, b: String, g: String?): String =
             if (b != a || g == null || g.isBlank()) b else g
         fun <T> valor(a: T, b: T, g: T?): T =
@@ -2574,7 +2595,7 @@ internal object PrefillEdicao {
             alergia = valor(antes.alergia, agora.alergia, gravado?.let { it.alergia == "SIM" }),
             fracoes = valor(antes.fracoes, agora.fracoes,
                 gravado?.fracoesMax?.coerceIn(0, maxFracoes.coerceAtLeast(0))),
-            protocolo = valor(antes.protocolo, agora.protocolo, gravado?.protocoloId),
+            protocolo = valor(antes.protocolo, agora.protocolo, protocoloGravado),
             observacao = texto(antes.observacao, agora.observacao, obsGravada.trim()))
     }
 }

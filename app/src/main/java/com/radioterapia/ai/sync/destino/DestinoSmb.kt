@@ -2,7 +2,11 @@ package com.radioterapia.ai.sync.destino
 
 import com.hierynomus.msdtyp.AccessMask
 import com.hierynomus.mserref.NtStatus
+import com.hierynomus.msfscc.FileAttributes
+import com.hierynomus.msfscc.fileinformation.FileBasicInformation
+import com.hierynomus.msfscc.fileinformation.FileIdBothDirectoryInformation
 import com.hierynomus.mssmb2.SMB2CreateDisposition
+import com.hierynomus.mssmb2.SMB2CreateOptions
 import com.hierynomus.mssmb2.SMB2ShareAccess
 import com.hierynomus.mssmb2.SMBApiException
 import com.hierynomus.smbj.SMBClient
@@ -10,12 +14,25 @@ import com.hierynomus.smbj.SmbConfig
 import com.hierynomus.smbj.auth.AuthenticationContext
 import com.hierynomus.smbj.connection.Connection
 import com.hierynomus.smbj.session.Session
+import com.hierynomus.smbj.share.Directory
 import com.hierynomus.smbj.share.DiskShare
+import com.radioterapia.ai.sync.AcervoSpeech
 import com.radioterapia.ai.sync.DestinoSync
 import com.radioterapia.ai.sync.LogConexao
+import com.radioterapia.ai.sync.PastaPacienteSmb
+import com.radioterapia.ai.sync.PastaPacienteSmb.Resultado as PastaEncontrada
 import com.radioterapia.ai.sync.PerfilSync
+import com.radioterapia.ai.sync.PublicarConsultaVoz
+import com.radioterapia.ai.treatment.ProtocoloSpeech
+import com.radioterapia.ai.util.StorageLocal
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.IOException
+import java.io.InterruptedIOException
+import java.io.OutputStream
+import java.security.MessageDigest
 import java.util.EnumSet
+import java.util.UUID
 import java.util.concurrent.TimeUnit
 
 /**
@@ -41,12 +58,16 @@ import java.util.concurrent.TimeUnit
 class DestinoSmb(
     private val perfil: PerfilSync,
     private val senha: String,
+    private val mensagemConflito: String = "",
 ) : DestinoSync {
 
     private var cliente: SMBClient? = null
     private var conexao: Connection? = null
     private var sessao: Session? = null
     private var share: DiskShare? = null
+    private var cacheRaiz: RaizListada? = null
+
+    private data class RaizListada(val vistoEmNs: Long, val candidatas: List<PastaPacienteSmb.Candidata>)
 
     private fun configurar(): SmbConfig {
         val b = SmbConfig.builder()
@@ -104,8 +125,8 @@ class DestinoSmb(
             .joinToString("\\") { it.trim('/', '\\').replace('/', '\\') }
 
     override fun testar(log: LogConexao): Boolean = try {
-        val d = abrir(log)
-        val pastaAlvo = caminho(perfil.caminhoRemoto)
+        val d = if (perfil.integracaoSpeech) abrirProtegido(log) else abrir(log)
+        val pastaAlvo = if (perfil.integracaoSpeech) raizProtegida() else caminho(perfil.caminhoRemoto)
         // A PROVA DE ESCRITA é gravar de verdade. "Conectou no share" responde
         // uma pergunta que ninguém fez: o que se quer saber é se a foto vai
         // chegar lá. Um arquivo vazio, com nome datado, escrito e apagado em
@@ -113,7 +134,7 @@ class DestinoSmb(
         // infinitamente melhor que descobrir o problema com o paciente na mesa.
         val nomeProva = ".photoid_teste_${System.currentTimeMillis()}.tmp"
         val alvo = caminho(pastaAlvo, nomeProva)
-        log?.passo("SMB: gravando arquivo de prova em '$alvo'")
+        log.passo("SMB: gravando arquivo de prova em '$alvo'")
         try {
             escrever(d, alvo, null)
         } catch (e: SMBApiException) {
@@ -130,6 +151,10 @@ class DestinoSmb(
             log.passo("SMB: não foi possível remover o arquivo de prova " +
                     "(${e.javaClass.simpleName}). Ele fica lá, com 0 byte.")
         }
+        if (perfil.integracaoSpeech) {
+            d.list(pastaAlvo)
+            log.ok("SMB: listagem da raiz SPEECH confirmada")
+        }
         true
     } catch (e: Exception) {
         log.excecao("SMB", e)
@@ -138,20 +163,407 @@ class DestinoSmb(
     }
 
     override fun enviar(local: File, caminhoRelativo: String, nomeRemoto: String,
-                        log: LogConexao?): DestinoSync.Resultado {
-        return try {
-            val d = abrir(log)
-            val pasta = caminho(perfil.caminhoRemoto, caminhoRelativo)
-            val alvo = caminho(pasta, nomeRemoto)
-            try {
+                        log: LogConexao?): DestinoSync.Resultado = resultadoEnvio(log) {
+        val d = abrir(log)
+        val pasta = caminho(perfil.caminhoRemoto, caminhoRelativo)
+        val alvo = caminho(pasta, nomeRemoto)
+        try {
+            escrever(d, alvo, local)
+        } catch (e: SMBApiException) {
+            if (e.status == NtStatus.STATUS_OBJECT_PATH_NOT_FOUND) {
+                criarPastas(d, pasta, log)
                 escrever(d, alvo, local)
-            } catch (e: SMBApiException) {
-                if (e.status == NtStatus.STATUS_OBJECT_PATH_NOT_FOUND) {
-                    criarPastas(d, pasta, log)
-                    escrever(d, alvo, local)
-                } else throw e
+            } else throw e
+        }
+        DestinoSync.Resultado.OK
+    }
+
+    internal data class Entrada(
+        val nome: String,
+        val diretorio: Boolean,
+        val tamanho: Long,
+        val criadoEm: Long = 0L,
+        val modificadoEm: Long = 0L,
+    )
+
+    internal fun localizarPastasSpeech(nome: String, prontuario: String): PastaPacienteSmb.Resultado =
+        PastaPacienteSmb.resolver(nome, prontuario, candidatas(abrirProtegido()), incluirVariantes = true)
+
+    internal fun listarCandidatasSpeech(): List<PastaPacienteSmb.Candidata> = candidatas(abrirProtegido())
+
+    internal fun listarPastaSpeech(vararg segmentos: String): List<Entrada> {
+        val pai = segmentos.asList()
+        require(AcervoSpeech.pastaValida(pai))
+        return listarPastaProtegida(*segmentos).filter { entrada ->
+            val relativo = pai + entrada.nome
+            if (entrada.diretorio) AcervoSpeech.pastaValida(relativo) else AcervoSpeech.limiteArquivo(relativo) > 0
+        }
+    }
+
+    private fun listarPastaProtegida(vararg segmentos: String): List<Entrada> {
+        if (segmentos.isNotEmpty()) validarSegmentos(segmentos.asList())
+        val d = abrirProtegido()
+        if (segmentos.isEmpty()) return entradas(d.list(raizProtegida()))
+        return try {
+            val pai = verificarPastas(d, segmentos.dropLast(1))
+            usarPasta(d, caminho(pai, segmentos.last()), listar = true) { pasta ->
+                entradas(pasta.list())
             }
+        } catch (e: SMBApiException) {
+            if (ausente(e)) emptyList() else throw e
+        }
+    }
+
+    private fun entradas(lista: List<FileIdBothDirectoryInformation>): List<Entrada> = lista.mapNotNull { entrada ->
+        if (!PastaPacienteSmb.segmentoSeguro(entrada.fileName) || reparse(entrada.fileAttributes)) {
+            return@mapNotNull null
+        }
+        Entrada(entrada.fileName, diretorio(entrada.fileAttributes), entrada.endOfFile,
+            entrada.creationTime.toEpochMillis(), entrada.lastWriteTime.toEpochMillis())
+    }
+
+    /** O chamador resolve a pasta por identidade antes de consultar os documentos dela. */
+    internal fun listarDocumentosPaciente(pasta: String): List<Entrada> {
+        require(PastaPacienteSmb.identificar(pasta) != null)
+        return listarPastaProtegida(pasta).filter(::documentoPaciente)
+    }
+
+    internal fun copiarDocumentoPaciente(pasta: String, entrada: Entrada, saida: OutputStream): Long {
+        require(PastaPacienteSmb.identificar(pasta) != null && documentoPaciente(entrada))
+        return copiarArquivoProtegido(listOf(pasta, entrada.nome), entrada, LIMITE_DOCUMENTO, saida)
+    }
+
+    private fun documentoPaciente(entrada: Entrada): Boolean = !entrada.diretorio &&
+        entrada.tamanho in 1..LIMITE_DOCUMENTO && PastaPacienteSmb.segmentoSeguro(entrada.nome) &&
+        listOf(".jpg", ".jpeg", ".pdf").any { entrada.nome.endsWith(it, ignoreCase = true) }
+
+    internal fun lerArquivoSpeech(segmentos: List<String>, limite: Int): ByteArray {
+        val maximo = AcervoSpeech.limiteArquivo(segmentos)
+        require(maximo > 0)
+        return lerBytesProtegidos(segmentos, minOf(limite, maximo.toInt()))
+    }
+
+    private fun lerBytesProtegidos(segmentos: List<String>, limite: Int): ByteArray {
+        require(limite > 0)
+        return ByteArrayOutputStream(minOf(limite, 8 * 1024)).use { saida ->
+            copiarArquivoProtegido(segmentos, null, limite.toLong(), saida)
+            saida.toByteArray()
+        }
+    }
+
+    internal fun lerBasePacientes(limite: Int): ByteArray? = try {
+        lerBytesProtegidos(listOf("DATABASE", "base_pacientes.csv"), limite)
+    } catch (e: SMBApiException) {
+        if (ausente(e)) null else throw e
+    }
+
+    internal fun copiarArquivoSpeech(segmentos: List<String>, esperado: Entrada, limite: Long,
+                                     saida: OutputStream, continuar: () -> Boolean): Long {
+        val maximo = AcervoSpeech.limiteArquivo(segmentos)
+        require(maximo > 0)
+        return copiarArquivoProtegido(segmentos, esperado, minOf(limite, maximo), saida, continuar)
+    }
+
+    /** Lê um único handle. O chamador só publica a saída depois que a leitura for confirmada. */
+    private fun copiarArquivoProtegido(
+        segmentos: List<String>,
+        esperado: Entrada?,
+        limite: Long,
+        saida: OutputStream,
+        continuar: () -> Boolean = { true },
+    ): Long {
+        validarSegmentos(segmentos)
+        require(limite > 0)
+        if (!continuar()) throw InterruptedIOException()
+        val d = abrirProtegido()
+        val pai = verificarPastas(d, segmentos.dropLast(1))
+        return d.openFile(caminho(pai, segmentos.last()), EnumSet.of(AccessMask.GENERIC_READ), null,
+            SMB2ShareAccess.ALL, SMB2CreateDisposition.FILE_OPEN, opcoesSeguras()).use { arquivo ->
+            val antes = arquivo.fileInformation
+            exigirRegular(antes.basicInformation.fileAttributes)
+            val tamanho = antes.standardInformation.endOfFile
+            val modificado = antes.basicInformation.lastWriteTime
+            if (tamanho !in 0..limite) throw IOException("Arquivo acima do limite")
+            if (esperado != null && (esperado.diretorio || esperado.nome != segmentos.last() ||
+                    esperado.tamanho != tamanho || esperado.modificadoEm > 0 &&
+                    esperado.modificadoEm != modificado.toEpochMillis())) throw IOException("Arquivo mudou")
+
+            val bloco = ByteArray(64 * 1024)
+            var copiados = 0L
+            arquivo.inputStream.use { entrada ->
+                while (true) {
+                    if (!continuar()) throw InterruptedIOException()
+                    val lidos = entrada.read(bloco)
+                    if (lidos < 0) break
+                    if (lidos > tamanho - copiados) throw IOException("Arquivo mudou")
+                    saida.write(bloco, 0, lidos)
+                    copiados += lidos
+                }
+                val depois = arquivo.fileInformation
+                if (copiados != tamanho || depois.standardInformation.endOfFile != tamanho ||
+                    depois.basicInformation.lastWriteTime != modificado) throw IOException("Arquivo mudou")
+            }
+            if (!continuar()) throw InterruptedIOException()
+            copiados
+        }
+    }
+
+    /** Um envio autorizado, com nome de arquivo fixo e sem passar pelo MotorSync. */
+    internal fun publicarTranscricao(nome: String, prontuario: String, dia: String, id: String,
+                                     texto: ByteArray, hash: String, ultimoHash: String?,
+                                     pastaInstitucional: String?, continuar: () -> Boolean): Boolean {
+        val (pastaDia, sessaoVoz) = ProtocoloSpeech.pastasDaPublicacao(dia, id) ?: return false
+        require(texto.isNotEmpty() && texto.size <= PublicarConsultaVoz.MAX_TEXTO &&
+            PublicarConsultaVoz.hash(texto) == hash)
+        fun conferir() {
+            if (!continuar()) throw InterruptedIOException()
+        }
+        conferir()
+        val d = abrirProtegido()
+        fun resolver(): PastaPacienteSmb.Resultado = PastaPacienteSmb.resolver(nome, prontuario, candidatas(d))
+
+        val pastaBase = when (val antes = resolver()) {
+            PastaEncontrada.Conflito -> return false
+            is PastaEncontrada.Encontrada -> antes.pasta
+            PastaEncontrada.Ausente -> {
+                if (pastaInstitucional == "") return false
+                val proposta = pastaInstitucional ?: StorageLocal.nomePastaPaciente(nome, prontuario)
+                val candidata = PastaPacienteSmb.resolver(nome, prontuario, listOf(PastaPacienteSmb.Candidata(proposta)))
+                if (candidata !is PastaEncontrada.Encontrada) return false
+                conferir()
+                garantirFilha(d, caminho(raizProtegida(), candidata.pasta))
+                (resolver() as? PastaEncontrada.Encontrada)?.pasta ?: return false
+            }
+        }
+        if (!pastaInstitucional.isNullOrEmpty() && !pastaBase.equals(pastaInstitucional, ignoreCase = true)) return false
+        var pasta = verificarPastas(d, listOf(pastaBase))
+        for (parte in listOf(pastaDia, sessaoVoz)) {
+            conferir()
+            pasta = caminho(pasta, parte)
+            garantirFilha(d, pasta)
+        }
+
+        val segmentos = listOf(pastaBase, pastaDia, sessaoVoz, "transcricao.txt")
+        val anterior = hashTranscricao(segmentos, continuar)
+        when (PublicarConsultaVoz.decidirEnvio(anterior, ultimoHash, hash)) {
+            PublicarConsultaVoz.Decisao.JA_PUBLICADA -> return true
+            PublicarConsultaVoz.Decisao.CONFLITO -> return false
+            PublicarConsultaVoz.Decisao.ESCREVER -> Unit
+        }
+
+        val temporario = caminho(pasta, ".speech-${UUID.randomUUID()}.tmp")
+        val alvo = caminho(pasta, segmentos.last())
+        conferir()
+        return d.openFile(temporario, EnumSet.of(AccessMask.GENERIC_WRITE, AccessMask.DELETE), null,
+            SMB2ShareAccess.ALL, SMB2CreateDisposition.FILE_CREATE, opcoesSeguras()).use { arquivo ->
+            var renomeado = false
+            try {
+                arquivo.outputStream.use { saida ->
+                    var posicao = 0
+                    while (posicao < texto.size) {
+                        conferir()
+                        val tamanho = minOf(64 * 1024, texto.size - posicao)
+                        saida.write(texto, posicao, tamanho)
+                        posicao += tamanho
+                    }
+                }
+                conferir()
+                val confirmada = resolver() as? PastaEncontrada.Encontrada
+                if (confirmada?.pasta != pastaBase) return@use false
+                val atual = hashTranscricao(segmentos, continuar)
+                if (atual == hash) return@use true
+                if (atual != anterior) return@use false
+                conferir()
+                try {
+                    arquivo.rename(alvo, atual != null)
+                    renomeado = true
+                    true
+                } catch (e: SMBApiException) {
+                    if (e.status != NtStatus.STATUS_OBJECT_NAME_COLLISION) throw e
+                    hashTranscricao(segmentos, continuar) == hash
+                }
+            } finally {
+                // Só descarta o temporário que esta própria tentativa criou.
+                if (!renomeado) runCatching { arquivo.deleteOnClose() }
+            }
+        }
+    }
+
+    private fun hashTranscricao(segmentos: List<String>, continuar: () -> Boolean): String? {
+        val digest = MessageDigest.getInstance("SHA-256")
+        val saida = object : OutputStream() {
+            override fun write(valor: Int) { digest.update(valor.toByte()) }
+            override fun write(bytes: ByteArray, offset: Int, tamanho: Int) { digest.update(bytes, offset, tamanho) }
+        }
+        return try {
+            copiarArquivoProtegido(segmentos, null, PublicarConsultaVoz.MAX_TEXTO.toLong(), saida, continuar)
+            PublicarConsultaVoz.hex(digest.digest())
+        } catch (e: SMBApiException) {
+            if (ausente(e)) null else throw e
+        }
+    }
+
+    internal fun enviarPaciente(local: File, caminhoRelativo: String, nomeRemoto: String,
+                                log: LogConexao? = null, pastaInstitucional: String? = null): DestinoSync.Resultado {
+        val segmentos = caminhoRelativo.split('/')
+        if (!(segmentos + nomeRemoto).all(PastaPacienteSmb::segmentoSeguro) ||
+            segmentos.drop(1).any { it.startsWith("SPEECH ", ignoreCase = true) } ||
+            nomeRemoto.startsWith("SPEECH ", ignoreCase = true)) return conflito()
+
+        val pastaLocal = segmentos.first()
+        val id = PastaPacienteSmb.identificar(pastaLocal)
+        if (id == null && (" - " in pastaLocal || pastaInstitucional != null)) return conflito()
+        if (id != null && !pastaInstitucional.isNullOrEmpty()) {
+            val binding = PastaPacienteSmb.resolver(id.nome, id.prontuario,
+                listOf(PastaPacienteSmb.Candidata(pastaInstitucional)))
+            if (binding !is PastaEncontrada.Encontrada) return conflito()
+        }
+
+        return resultadoEnvio(log, protegido = true) {
+            val d = abrirProtegido(log)
+            var pasta = if (id == null) {
+                // Pastas antigas sem prontuário continuam na sua própria rota.
+                caminho(raizProtegida(), pastaLocal).also { garantirFilha(d, it) }
+            } else {
+                val pastaPaciente = resolverDestino(d, pastaLocal, id, pastaInstitucional)
+                    ?: return@resultadoEnvio conflito()
+                verificarPastas(d, listOf(pastaPaciente))
+            }
+            for (segmento in segmentos.drop(1)) {
+                pasta = caminho(pasta, segmento)
+                garantirFilha(d, pasta)
+            }
+            escrever(d, caminho(pasta, nomeRemoto), local, protegido = true)
             DestinoSync.Resultado.OK
+        }
+    }
+
+    private fun resolverDestino(d: DiskShare, pastaLocal: String, id: PastaPacienteSmb.Identidade,
+                                pastaInstitucional: String?): String? {
+        fun resolver(pastas: List<PastaPacienteSmb.Candidata>) =
+            PastaPacienteSmb.resolver(id.nome, id.prontuario, pastas, id.novaSimulacao)
+
+        when (val antes = resolver(candidatasEnvio(d))) {
+            is PastaEncontrada.Encontrada -> return antes.pasta
+            PastaEncontrada.Conflito -> return null
+            PastaEncontrada.Ausente -> Unit
+        }
+        val existentes = candidatasEnvio(d, atualizar = true)
+        when (val conferida = resolver(existentes)) {
+            is PastaEncontrada.Encontrada -> return conferida.pasta
+            PastaEncontrada.Conflito -> return null
+            PastaEncontrada.Ausente -> Unit
+        }
+
+        if (pastaInstitucional == "") return null
+        val base = PastaPacienteSmb.resolver(id.nome, id.prontuario, existentes) as? PastaEncontrada.Encontrada
+        val baseNova = base?.pasta ?: pastaInstitucional
+        val nova = when {
+            id.novaSimulacao == null -> pastaInstitucional ?: pastaLocal
+            baseNova != null -> "$baseNova NOVA SIMULACAO ${id.novaSimulacao}"
+            else -> pastaLocal
+        }
+        garantirFilha(d, caminho(raizProtegida(), nova))
+        // Outro tablet pode ter criado a sua pasta entre a primeira listagem
+        // e o mkdir. Confere antes de enviar qualquer arquivo.
+        return (resolver(candidatasEnvio(d, atualizar = true)) as? PastaEncontrada.Encontrada)?.pasta
+    }
+
+    private fun conflito() = DestinoSync.Resultado.falha(mensagemConflito.ifBlank { "SMB: conflito de identidade" })
+
+    private fun abrirProtegido(log: LogConexao? = null): DiskShare {
+        if (!perfil.integracaoSpeech || !perfil.protocolo.equals("SMB3", ignoreCase = true)) {
+            throw IOException("SPEECH requer SMB3 cifrado")
+        }
+        val d = abrir(log)
+        if (sessao?.shouldEncryptData() != true) throw IOException("SPEECH requer SMB3 cifrado")
+        return d
+    }
+
+    private fun raizProtegida(): String {
+        val raiz = caminho(perfil.caminhoRemoto)
+        if (raiz.isNotEmpty()) validarSegmentos(raiz.split('\\'))
+        return raiz
+    }
+
+    private fun candidatas(d: DiskShare): List<PastaPacienteSmb.Candidata> =
+        d.list(raizProtegida()).map { entrada ->
+            PastaPacienteSmb.Candidata(entrada.fileName,
+                diretorio(entrada.fileAttributes) && !reparse(entrada.fileAttributes))
+        }
+
+    /** Aproveita a mesma listagem entre fotos consecutivas. Ausência sempre é reconferida. */
+    private fun candidatasEnvio(d: DiskShare, atualizar: Boolean = false): List<PastaPacienteSmb.Candidata> {
+        val agora = System.nanoTime()
+        val cache = cacheRaiz
+        if (!atualizar && cache != null && agora - cache.vistoEmNs < TimeUnit.SECONDS.toNanos(5)) {
+            return cache.candidatas
+        }
+        cacheRaiz = null
+        return candidatas(d).also { cacheRaiz = RaizListada(agora, it) }
+    }
+
+    private fun validarSegmentos(segmentos: List<String>) {
+        require(segmentos.isNotEmpty() && segmentos.all(PastaPacienteSmb::segmentoSeguro)) {
+            "Caminho SPEECH inválido"
+        }
+    }
+
+    private fun verificarPastas(d: DiskShare, segmentos: List<String>): String {
+        var pasta = raizProtegida()
+        for (segmento in segmentos) {
+            pasta = caminho(pasta, segmento)
+            usarPasta(d, pasta) { }
+        }
+        return pasta
+    }
+
+    private fun garantirFilha(d: DiskShare, pasta: String) {
+        try {
+            usarPasta(d, pasta) { }
+            return
+        } catch (e: SMBApiException) {
+            if (!ausente(e)) throw e
+        }
+        try {
+            d.mkdir(pasta)
+        } catch (e: SMBApiException) {
+            if (e.status != NtStatus.STATUS_OBJECT_NAME_COLLISION) throw e
+        }
+        usarPasta(d, pasta) { }
+    }
+
+    private fun <T> usarPasta(d: DiskShare, pasta: String, listar: Boolean = false,
+                              usar: (Directory) -> T): T {
+        val acesso = EnumSet.of(AccessMask.FILE_READ_ATTRIBUTES)
+        if (listar) acesso.add(AccessMask.FILE_LIST_DIRECTORY)
+        return d.openDirectory(pasta, acesso, null, SMB2ShareAccess.ALL,
+            SMB2CreateDisposition.FILE_OPEN, opcoesSeguras()).use { dir ->
+            exigirRegular(dir.getFileInformation(FileBasicInformation::class.java).fileAttributes)
+            usar(dir)
+        }
+    }
+
+    private fun diretorio(atributos: Long): Boolean = atributos and FileAttributes.FILE_ATTRIBUTE_DIRECTORY.value != 0L
+
+    private fun reparse(atributos: Long): Boolean = atributos and FileAttributes.FILE_ATTRIBUTE_REPARSE_POINT.value != 0L
+
+    private fun exigirRegular(atributos: Long) {
+        if (reparse(atributos)) throw IOException("O destino SPEECH é um link")
+    }
+
+    private fun opcoesSeguras(): EnumSet<SMB2CreateOptions> = EnumSet.of(SMB2CreateOptions.FILE_OPEN_REPARSE_POINT)
+
+    private fun ausente(e: SMBApiException): Boolean = when (e.status) {
+        NtStatus.STATUS_OBJECT_NAME_NOT_FOUND, NtStatus.STATUS_OBJECT_PATH_NOT_FOUND,
+        NtStatus.STATUS_NO_SUCH_FILE -> true
+        else -> false
+    }
+
+    private inline fun resultadoEnvio(log: LogConexao?, protegido: Boolean = false,
+                                     enviar: () -> DestinoSync.Resultado): DestinoSync.Resultado =
+        try {
+            enviar()
         } catch (e: SMBApiException) {
             log?.excecao("SMB", e)
             // Credencial recusada e acesso negado não melhoram com repetição.
@@ -161,24 +573,32 @@ class DestinoSmb(
                     e.status == NtStatus.STATUS_ACCESS_DENIED ||
                     e.status == NtStatus.STATUS_ACCOUNT_DISABLED ||
                     e.status == NtStatus.STATUS_BAD_NETWORK_NAME
-            if (permanente) DestinoSync.Resultado.recusado("${e.status}: ${e.message}")
-            else DestinoSync.Resultado.falha("${e.status}: ${e.message}")
+            val erro = if (protegido) e.status.toString() else "${e.status}: ${e.message}"
+            if (permanente) DestinoSync.Resultado.recusado(erro)
+            else DestinoSync.Resultado.falha(erro)
         } catch (e: Exception) {
             log?.excecao("SMB", e)
-            DestinoSync.Resultado.falha("${e.javaClass.simpleName}: ${e.message ?: "sem mensagem"}")
+            val erro = if (protegido) e.javaClass.simpleName
+            else "${e.javaClass.simpleName}: ${e.message ?: "sem mensagem"}"
+            DestinoSync.Resultado.falha(erro)
         }
-    }
 
-    private fun escrever(d: DiskShare, alvo: String, local: File?) {
+    private fun escrever(d: DiskShare, alvo: String, local: File?, protegido: Boolean = false) {
+        val acesso = EnumSet.of(AccessMask.GENERIC_WRITE)
+        if (protegido) acesso.add(AccessMask.FILE_READ_ATTRIBUTES)
         d.openFile(
             alvo,
-            EnumSet.of(AccessMask.GENERIC_WRITE),
+            acesso,
             null,
             SMB2ShareAccess.ALL,
-            SMB2CreateDisposition.FILE_OVERWRITE_IF,
-            null
+            if (protegido) SMB2CreateDisposition.FILE_OPEN_IF else SMB2CreateDisposition.FILE_OVERWRITE_IF,
+            if (protegido) opcoesSeguras() else null,
         ).use { f ->
             if (local == null) return@use
+            if (protegido) {
+                exigirRegular(f.fileInformation.basicInformation.fileAttributes)
+                f.setLength(0)
+            }
             f.outputStream.use { saida ->
                 local.inputStream().use { entrada -> entrada.copyTo(saida, 64 * 1024) }
             }
@@ -219,6 +639,7 @@ class DestinoSmb(
         try { conexao?.close() } catch (_: Exception) { }
         try { cliente?.close() } catch (_: Exception) { }
         share = null; sessao = null; conexao = null; cliente = null
+        cacheRaiz = null
     }
 
     /**
@@ -244,5 +665,9 @@ class DestinoSmb(
         e is java.net.UnknownHostException ->
             "O nome '${perfil.host}' não foi resolvido. Tente o IP."
         else -> "Sem tradução conhecida para este erro — copie o log inteiro."
+    }
+
+    private companion object {
+        const val LIMITE_DOCUMENTO = 64L * 1024 * 1024
     }
 }
