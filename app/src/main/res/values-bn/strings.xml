@@ -1023,4 +1023,18 @@
     <string name="prot_inicio_restaurar">ডিফল্ট অবস্থান ফেরান</string>
     <string name="pdf_ficha_sem_paginas">ছাপার জন্য কোনো পৃষ্ঠা নেই।</string>
     <string name="err_prot_save">এই সিমুলেশনের প্রোটোকল সংরক্ষণ করা যায়নি।</string>
+
+    <!-- Edição direta das fotos de uma simulação concluída. -->
+    <string name="photo_edit_open">ছবি সম্পাদনা</string>
+    <string name="photo_edit_simulation_data">সিমুলেশনের তথ্য</string>
+    <string name="photo_edit_crop">ক্রপ / ঘোরান</string>
+    <string name="photo_edit_archive">আর্কাইভ করুন</string>
+    <string name="photo_editor_hint">সম্পাদনার জন্য একটি ছবি বাছুন। পরিবর্তন করলে পজিশনিং শিট আপডেট হবে।</string>
+    <string name="photo_edit_saved">পরিবর্তন সংরক্ষিত হয়েছে। পজিশনিং শিট আপডেট হয়েছে।</string>
+    <string name="photo_edit_pdf_pending">পরিবর্তন সংরক্ষিত হয়েছে, তবে পজিশনিং শিট আপডেট করা প্রয়োজন। আবার চেষ্টা করতে শিট আপডেট করুন চাপুন।</string>
+    <string name="photo_edit_retry_pdf">শিট আপডেট করুন</string>
+    <string name="photo_roll_save_failed">সংরক্ষিত হয়নি এমন ছবি: %1$d। আবার চেষ্টা করার জন্য এগুলি এখানেই থাকবে।</string>
+    <string name="photo_save_new">ছবি সংরক্ষণ (%1$d)</string>
+    <string name="photo_editor_selected">%1$s · %3$dটির মধ্যে %2$d</string>
+    <string name="photo_edit_failed">ছবি সম্পাদনা করা যায়নি। আবার চেষ্টা করুন।</string>
 </resources>

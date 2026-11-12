@@ -1,13 +1,10 @@
 package com.radioterapia.ai.ui
 
 import android.app.AlertDialog
-import android.content.ContentValues
 import android.content.Intent
 import android.net.Uri
-import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
-import android.provider.MediaStore
 import android.text.SpannableStringBuilder
 import android.text.Spanned
 import android.text.style.ForegroundColorSpan
@@ -36,6 +33,8 @@ import com.radioterapia.ai.sync.MotorSync
 import com.radioterapia.ai.sync.SyncWorker
 import com.radioterapia.ai.treatment.TreatmentPhotoFetcher
 import com.radioterapia.ai.util.FotosArquivadas
+import com.radioterapia.ai.util.ArquivoAtomico
+import com.radioterapia.ai.util.GaleriaFotos
 import com.radioterapia.ai.util.Linhas
 import com.radioterapia.ai.util.NomeArquivo
 import com.radioterapia.ai.util.StorageLocal
@@ -751,6 +750,10 @@ class FinalizarActivity : com.radioterapia.ai.BaseActivity() {
                 if (!okTimeOut) errosClinicos.add(getString(R.string.err_timeout_save))
                 if (!okObs) errosClinicos.add(getString(R.string.err_obs_save))
                 if (!okProtocolo) errosClinicos.add(getString(R.string.err_prot_save))
+                if (editando && errosLocais.isEmpty() && errosClinicos.isEmpty()) {
+                    com.radioterapia.ai.util.EdicaoFotosLocais.marcar(
+                        this@FinalizarActivity, nomePastaPac, numSim)
+                }
                 if (errosClinicos.isNotEmpty()) withContext(Dispatchers.IO) {
                     com.radioterapia.ai.audit.AuditLogger(this@FinalizarActivity).registrar(
                         com.radioterapia.ai.audit.AuditLogger.Tipo.ERROR,
@@ -799,6 +802,21 @@ class FinalizarActivity : com.radioterapia.ai.BaseActivity() {
         nomePastaPac: String,
         nomeEntrega: String
     ) {
+        if (errosLocais.isNotEmpty()) {
+            // A sessão ainda pode conter a única cópia completa de uma foto.
+            // Concluir/registrar histórico aqui apagaria justamente o que não
+            // chegou à pasta. Mantém formulário e rascunho para tentar de novo.
+            txtProgresso.visibility = View.GONE
+            layoutAcoes.visibility = View.VISIBLE
+            layoutResultado.visibility = View.GONE
+            AlertDialog.Builder(this)
+                .setTitle(R.string.error)
+                .setMessage(getString(R.string.fin_fail_short) + "\n" + errosLocais.joinToString("\n") +
+                    "\n\n" + getString(R.string.hc_draft_kept))
+                .setPositiveButton(R.string.ok, null)
+                .show()
+            return
+        }
         // Registrar histórico e limpar sessão IMEDIATAMENTE (senão a Home
         // continua mostrando rascunho ativo) quando a finalização processa. As ações nos
         // 4 botões abaixo são OPCIONAIS - simulação já foi salva.
@@ -843,8 +861,7 @@ class FinalizarActivity : com.radioterapia.ai.BaseActivity() {
             e ela só diz "realizada" depois de conferir a pasta contra os
             destinos.
          */
-        txtResultado.text = if (errosLocais.isEmpty()) getString(R.string.fin_ok_salva)
-            else getString(R.string.fin_fail_short) + "\n" + errosLocais.joinToString("\n")
+        txtResultado.text = getString(R.string.fin_ok_salva)
         layoutResultado.visibility = View.VISIBLE
 
         // ===== Botão 1: Visualizar PDF =====
@@ -861,9 +878,7 @@ class FinalizarActivity : com.radioterapia.ai.BaseActivity() {
         // (gerada antes de qualquer gravação na pasta), e o seletor de modo
         // (rede / sistema / pen-drive OTG / pasta), herdado da BaseActivity, é
         // o mesmo caminho do carrossel: sem impressora de rede, só a opção
-        // "impressora da rede" fica esmaecida dentro dele. Erro de gravação na
-        // pasta, de arquivadas, do Time-Out ou da observação aparece na caixa
-        // de resultado e não tira a ficha da mão do técnico. As cópias para
+        // "impressora da rede" fica esmaecida dentro dele. As cópias para
         // pen-drive e pasta saem com o nome completo.
         btnImprimir.isEnabled = true
         btnImprimir.alpha = 1f
@@ -2073,8 +2088,8 @@ class FinalizarActivity : com.radioterapia.ai.BaseActivity() {
         // "Posicionamento.N" / "Acessório.N" da ficha, porque simulação nova não
         // tem arquivo com o seu número, e no modo edição os anteriores que a
         // sessão trouxe saem depois que o conjunto novo está gravado (caminho de
-        // arquivo, abaixo). O instante distingue os nomes novos dos antigos: a
-        // cópia para a sessão leva a data da reconstrução.
+        // arquivo, abaixo). Fotos reconstruídas da pasta clínica conservam o
+        // nome de origem validado: editar recorte não é uma captura nova.
         val nomes = NomeArquivo.nomearLote(
             nomePaciente,
             fotos.map { f ->
@@ -2083,7 +2098,10 @@ class FinalizarActivity : com.radioterapia.ai.BaseActivity() {
             },
             numSim,
             NomeArquivo.Contexto.SIMULACAO)
-        val fotosNomeadas = nomes.zip(fotos.map { it.arquivo })
+        val fotosNomeadas = nomes.zip(fotos).map { (novoNome, foto) ->
+            RegrasFinalizacao.nomeAoRegravar(novoNome, sessionManager.nomeDeOrigem(foto.arquivo),
+                NomeArquivo.tipoDe(foto.categoria), numSim, editando) to foto.arquivo
+        }
         // A ficha guardada leva o nome da cópia em cache (ver gerarFolhaPosicionamento).
         val nomePdf = pdfFolha.name
 
@@ -2122,6 +2140,7 @@ class FinalizarActivity : com.radioterapia.ai.BaseActivity() {
                     ?: throw Exception("Pasta inválida")
                 val photos = obterOuCriarPasta(obterOuCriarPasta(base, "PhotoID_RT"), "PHOTOS")
                     ?: throw Exception("Não foi possível criar PhotoID_RT/PHOTOS")
+                GaleriaFotos.protegerAcervo(this, photos)
                 val pastaPac = obterOuCriarPasta(photos, nomePastaPac)
                     ?: throw Exception("Não foi possível criar a pasta do paciente")
                 fotosNomeadas.forEach { (nome, origem) ->
@@ -2152,7 +2171,7 @@ class FinalizarActivity : com.radioterapia.ai.BaseActivity() {
                     } catch (_: Exception) {}
                 }
                 fotosNomeadas.forEach { (nome, origem) ->
-                    try { if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) salvarImgMediaStore(origem, nome, "Pictures/PhotoID_RT") } catch (_: Exception) {}
+                    try { GaleriaFotos.salvar(this, origem, nome) } catch (_: Exception) {}
                 }
             } catch (e: Exception) {
                 erros.add("Pasta local: ${e.message}")
@@ -2169,25 +2188,25 @@ class FinalizarActivity : com.radioterapia.ai.BaseActivity() {
             val photos = File(com.radioterapia.ai.util.StorageLocal.photos(this), nomePastaPac).apply { mkdirs() }
             val errosAntesDeGravar = erros.size
             fotosNomeadas.forEach { (nome, origem) ->
-                try { origem.copyTo(File(photos, nome), overwrite = true) }
-                catch (e: Exception) { erros.add("$nome: ${e.message}") }
+                try { ArquivoAtomico.copiar(origem, File(photos, nome)) }
+                catch (_: Exception) { erros.add(getString(R.string.err_save, nome)) }
             }
             // Originais sem edição, ao lado das processadas.
             originaisNomeados.forEach { (nome, origem) ->
-                try { origem.copyTo(File(photos, nome), overwrite = true) }
-                catch (e: Exception) { erros.add("$nome: ${e.message}") }
+                try { ArquivoAtomico.copiar(origem, File(photos, nome)) }
+                catch (_: Exception) { erros.add(getString(R.string.err_save, nome)) }
             }
 
-            try { pdfFolha.copyTo(File(photos, nomePdf), overwrite = true) }
-            catch (e: Exception) { erros.add("$nomePdf (PDF): ${e.message}") }
+            try { ArquivoAtomico.copiar(pdfFolha, File(photos, nomePdf)) }
+            catch (_: Exception) { erros.add(getString(R.string.err_save, nomePdf)) }
 
             // Modo edição: tira da pasta os arquivos ANTIGOS que a sessão trouxe
-            // e que acabaram de ser gravados de novo, com nome novo — senão a
+            // e que acabaram de ser gravados de novo, caso o nome mudou — senão a
             // simulação ficaria em dobro no carrossel e na ficha regenerada.
             //
             // DEPOIS de gravar, e só se tudo foi gravado: com uma cópia falha,
-            // o antigo é a única versão daquela foto, e a sessão é limpa logo
-            // em seguida. Ficar em dobro se corrige; perder, não.
+            // o antigo é a única versão daquela foto. Com erro a sessão fica
+            // retida para nova tentativa. Ficar em dobro se corrige; perder, não.
             //
             // Sai SÓ o que a reconstrução trouxe ([SessionManager.reconstruidos])
             // e a ficha que a nova substitui. Foto que não entrou na sessão,
@@ -2211,8 +2230,7 @@ class FinalizarActivity : com.radioterapia.ai.BaseActivity() {
             // Cópia das FOTOS no rolo da câmera (renomeadas). O rolo não aceita PDF.
             fotosNomeadas.forEach { (nome, origem) ->
                 try {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q)
-                        salvarImgMediaStore(origem, nome, "Pictures/PhotoID_RT")
+                    GaleriaFotos.salvar(this, origem, nome)
                 } catch (_: Exception) { }
             }
         } catch (e: Exception) {
@@ -2281,18 +2299,6 @@ class FinalizarActivity : com.radioterapia.ai.BaseActivity() {
         } ?: throw Exception("Falha ao abrir $nome")
     }
 
-    private fun salvarImgMediaStore(origem: File, nome: String, caminho: String) {
-        val cv = ContentValues().apply {
-            put(MediaStore.MediaColumns.DISPLAY_NAME, nome)
-            put(MediaStore.MediaColumns.MIME_TYPE, "image/jpeg")
-            put(MediaStore.Images.Media.RELATIVE_PATH, caminho)
-        }
-        val uri: Uri = contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, cv)
-            ?: throw Exception("Falha criar imagem")
-        contentResolver.openOutputStream(uri)?.use { saida ->
-            origem.inputStream().use { it.copyTo(saida) }
-        }
-    }
 }
 
 /**
@@ -2302,6 +2308,15 @@ class FinalizarActivity : com.radioterapia.ai.BaseActivity() {
  * para o paciente.
  */
 internal object RegrasFinalizacao {
+
+    /** Reabrir a mesma foto não cria outra identidade no disco e na galeria. */
+    fun nomeAoRegravar(novo: String, origem: String?, tipo: NomeArquivo.Tipo,
+                      numSim: Int, editando: Boolean): String {
+        if (!editando || origem.isNullOrBlank() || origem != File(origem).name || origem.contains('\\')) return novo
+        val arquivo = NomeArquivo.analisar(origem)
+        return if (ehFotoDaSimulacao(origem, numSim) && arquivo.tipo == tipo && !arquivo.arquivada)
+            origem else novo
+    }
 
     /**
      * A foto de `ARQUIVADAS/` da sessão foi arquivada NESTE rascunho?

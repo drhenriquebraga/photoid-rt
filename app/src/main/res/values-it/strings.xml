@@ -1023,4 +1023,18 @@ Apri ogni destinazione e digita la password una volta su questo tablet. Dopo si 
     <string name="prot_inicio_restaurar">Ripristina la posizione predefinita</string>
     <string name="pdf_ficha_sem_paginas">La scheda non contiene pagine da stampare.</string>
     <string name="err_prot_save">Impossibile salvare il protocollo di questa simulazione.</string>
+
+    <!-- Edição direta das fotos de uma simulação concluída. -->
+    <string name="photo_edit_open">Modifica foto</string>
+    <string name="photo_edit_simulation_data">Dati di simulazione</string>
+    <string name="photo_edit_crop">Ritaglia / ruota</string>
+    <string name="photo_edit_archive">Archivia</string>
+    <string name="photo_editor_hint">Seleziona una foto da modificare. Le modifiche aggiornano la scheda.</string>
+    <string name="photo_edit_saved">Modifiche salvate. Scheda aggiornata.</string>
+    <string name="photo_edit_pdf_pending">La modifica è stata salvata, ma la scheda deve essere aggiornata. Tocca Aggiorna scheda per riprovare.</string>
+    <string name="photo_edit_retry_pdf">Aggiorna scheda</string>
+    <string name="photo_roll_save_failed">Foto non salvate: %1$d. Restano qui per riprovare.</string>
+    <string name="photo_save_new">Salva foto (%1$d)</string>
+    <string name="photo_editor_selected">%1$s · %2$d di %3$d</string>
+    <string name="photo_edit_failed">Impossibile modificare la foto. Riprova.</string>
 </resources>

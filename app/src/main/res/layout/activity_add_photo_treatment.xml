@@ -25,6 +25,17 @@
         android:maxLines="1"
         android:ellipsize="end" />
 
+    <Button
+        android:id="@+id/btnApAdicionarFotos"
+        android:layout_width="match_parent"
+        android:layout_height="@dimen/cam_action_height"
+        android:text="@string/add_more_photos"
+        android:textAllCaps="false"
+        android:textSize="@dimen/fin_resumo_texto"
+        android:textColor="@color/text_primary"
+        android:backgroundTint="@color/action_primary"
+        android:visibility="gone" />
+
     <FrameLayout
         android:layout_width="match_parent"
         android:layout_height="0dp"
@@ -71,6 +82,7 @@
 
         <!-- Zoom vertical sobreposto à esquerda do visor (padrão RT Sim) -->
         <LinearLayout
+            android:id="@+id/layoutApZoom"
             android:layout_width="60dp"
             android:layout_height="match_parent"
             android:layout_gravity="start"
@@ -299,6 +311,75 @@
             </LinearLayout>
 
             <LinearLayout
+                android:id="@+id/layoutApEdicao"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:paddingStart="8dp"
+                android:paddingEnd="8dp"
+                android:background="@color/bg_card"
+                android:visibility="gone">
+
+                <TextView
+                    android:id="@+id/txtApFotoSelecionada"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:paddingTop="4dp"
+                    android:paddingBottom="4dp"
+                    android:text="@string/photo_editor_hint"
+                    android:textColor="@color/text_secondary"
+                    android:textSize="@dimen/hist_sub_text" />
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="horizontal"
+                    android:baselineAligned="false">
+
+                        <Button
+                            android:id="@+id/btnApRecortarExistente"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:minHeight="@dimen/cam_action_height"
+                            android:maxLines="2"
+                            android:layout_weight="1"
+                            android:layout_marginEnd="8dp"
+                            android:text="@string/photo_edit_crop"
+                            android:textAllCaps="false"
+                            android:textSize="@dimen/hist_sub_text"
+                            android:textColor="@color/text_primary"
+                            android:backgroundTint="@color/action_neutral" />
+
+                        <Button
+                            android:id="@+id/btnApArquivarExistente"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:minHeight="@dimen/cam_action_height"
+                            android:maxLines="2"
+                            android:layout_weight="1"
+                            android:layout_marginEnd="8dp"
+                            android:text="@string/photo_edit_archive"
+                            android:textAllCaps="false"
+                            android:textSize="@dimen/hist_sub_text"
+                            android:textColor="@color/text_primary"
+                            android:backgroundTint="@color/action_neutral" />
+
+                        <Button
+                            android:id="@+id/btnApExcluirExistente"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:minHeight="@dimen/cam_action_height"
+                            android:maxLines="2"
+                            android:layout_weight="1"
+                            android:text="@string/rub_excluir"
+                            android:textAllCaps="false"
+                            android:textSize="@dimen/hist_sub_text"
+                            android:textColor="@color/text_primary"
+                            android:backgroundTint="@color/action_neutral" />
+                </LinearLayout>
+            </LinearLayout>
+
+            <LinearLayout
                 android:id="@+id/layoutApRolo"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
@@ -314,6 +395,7 @@
                     android:layout_height="48dp"
                     android:layout_marginEnd="4dp"
                     android:text="@string/add_from_gallery"
+                    android:textAllCaps="false"
                     android:maxLines="2"
                     android:textSize="13sp"
                     android:textColor="@color/text_on_dark"
@@ -326,7 +408,8 @@
                     android:layout_height="48dp"
                     android:layout_marginEnd="4dp"
                     android:text="@string/ap_discard_roll"
-                    android:maxLines="1"
+                    android:textAllCaps="false"
+                    android:maxLines="2"
                     android:textSize="13sp"
                     android:textColor="@color/text_on_dark"
                     android:backgroundTint="#C62828" />
@@ -337,8 +420,9 @@
                     android:layout_weight="1"
                     android:layout_height="48dp"
                     android:layout_marginStart="4dp"
-                    android:text="@string/ap_save_roll_zero"
-                    android:maxLines="1"
+                    android:text="@string/finish_close"
+                    android:textAllCaps="false"
+                    android:maxLines="2"
                     android:textSize="13sp"
                     android:textColor="@color/text_on_dark"
                     android:backgroundTint="#2E7D32" />

@@ -165,6 +165,8 @@ class PatientViewerActivity : com.radioterapia.ai.BaseActivity() {
         txtViewerPaciente.text = montarIdentificacao()
 
         btnVoltarCarrossel.setOnClickListener { mostrarCarrossel() }
+        findViewById<View>(R.id.btnEditarFotosPaciente).setOnClickListener { abrirAdicionarFoto() }
+        findViewById<View>(R.id.btnEditarDadosSimulacao).setOnClickListener { abrirEditarSimulacao() }
         if (menuConfirmado) configurarMenuPaciente()
     }
 
@@ -371,9 +373,10 @@ class PatientViewerActivity : com.radioterapia.ai.BaseActivity() {
         leituraFotos?.cancel()
         if (simulacoes.isEmpty()) progresso.visibility = View.VISIBLE
         leituraFotos = CoroutineScope(Dispatchers.Main).launch {
-            val locais = if (menuConfirmado) withContext(Dispatchers.IO) {
-                fetcher.buscarSimulacoesLocais(nomePaciente, prontuario, identidadeConfirmada = true)
-            } else emptyList()
+            val locais = withContext(Dispatchers.IO) {
+                fetcher.buscarSimulacoesLocais(nomePaciente, prontuario,
+                    identidadeConfirmada = menuConfirmado, incluirSemFotos = true)
+            }
             if (menuConfirmado) {
                 progresso.visibility = View.GONE
                 aplicarListaSimulacoes(locais)
@@ -382,8 +385,11 @@ class PatientViewerActivity : com.radioterapia.ai.BaseActivity() {
                 fetcher.buscarSimulacoes(nomePaciente, prontuario, identidadeConfirmada = menuConfirmado)
             }
             progresso.visibility = View.GONE
-            // O fetcher confirmado já une as fotos locais e remotas por simulação.
-            val todas = complemento.ifEmpty { locais }
+            // O backup conserva fotos excluídas por contrato. Só a simulação
+            // explicitamente editada neste tablet usa a versão local: voltar
+            // da edição não pode ressuscitar a imagem antiga do servidor.
+            val todas = com.radioterapia.ai.util.EdicaoFotosLocais.preferir(
+                this@PatientViewerActivity, complemento.ifEmpty { locais }, locais)
             if (!menuConfirmado || todas != locais) aplicarListaSimulacoes(todas)
         }
     }
@@ -391,6 +397,8 @@ class PatientViewerActivity : com.radioterapia.ai.BaseActivity() {
     private fun aplicarListaSimulacoes(novas: List<TreatmentPhotoFetcher.Simulacao>) {
         val anterior = simulacaoAtual
         simulacoes = novas
+        findViewById<View>(R.id.layoutAcoesEdicaoPaciente).visibility =
+            if (simulacoes.isEmpty()) View.GONE else View.VISIBLE
         layoutVazio.visibility = if (simulacoes.isEmpty()) View.VISIBLE else View.GONE
         if (menuConfirmado) {
             val visibilidade = if (simulacoes.isEmpty()) View.GONE else View.VISIBLE
@@ -952,6 +960,7 @@ class PatientViewerActivity : com.radioterapia.ai.BaseActivity() {
         intent.putExtra(AddPhotoInTreatmentActivity.EXTRA_PRONTUARIO, prontuario)
         intent.putExtra(AddPhotoInTreatmentActivity.EXTRA_PASTA, sim.nomePastaCompleto)
         intent.putExtra(AddPhotoInTreatmentActivity.EXTRA_NUM_SIMULACAO, sim.numeroSimulacao)
+        intent.putExtra(AddPhotoInTreatmentActivity.EXTRA_EDITAR_FOTOS, true)
         startActivity(intent)
     }
 

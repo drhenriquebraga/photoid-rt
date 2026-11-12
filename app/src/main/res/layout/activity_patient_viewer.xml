@@ -576,6 +576,40 @@
         </FrameLayout>
     </LinearLayout>
 
+    <!-- Edição acessível junto às fotos, sem abrir o menu de documentos. -->
+    <LinearLayout
+        android:id="@+id/layoutAcoesEdicaoPaciente"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:paddingStart="8dp"
+        android:paddingEnd="8dp"
+        android:orientation="horizontal"
+        android:visibility="gone">
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnEditarFotosPaciente"
+            style="@style/ButtonPrimary"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:layout_marginEnd="8dp"
+            android:minHeight="56dp"
+            android:text="@string/photo_edit_open"
+            android:textAllCaps="false"
+            android:textSize="14sp" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnEditarDadosSimulacao"
+            style="@style/ButtonSecondary"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:minHeight="56dp"
+            android:text="@string/photo_edit_simulation_data"
+            android:textAllCaps="false"
+            android:textSize="14sp" />
+    </LinearLayout>
+
     <LinearLayout
         android:id="@+id/layoutSpeechResumo"
         android:layout_width="match_parent"

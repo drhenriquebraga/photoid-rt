@@ -1096,4 +1096,18 @@ Abra cada destino e introduzca la contraseña una vez en esta tableta. Se activa
     <string name="prot_inicio_restaurar">Restablecer el valor predeterminado</string>
     <string name="pdf_ficha_sem_paginas">La ficha no tiene páginas para imprimir.</string>
     <string name="err_prot_save">No se pudo guardar el protocolo de esta simulación.</string>
+
+    <!-- Edição direta das fotos de uma simulação concluída. -->
+    <string name="photo_edit_open">Editar fotos</string>
+    <string name="photo_edit_simulation_data">Datos de simulación</string>
+    <string name="photo_edit_crop">Recortar / girar</string>
+    <string name="photo_edit_archive">Archivar</string>
+    <string name="photo_editor_hint">Seleccione una foto para editar. Los cambios actualizan la ficha.</string>
+    <string name="photo_edit_saved">Cambios guardados. Ficha actualizada.</string>
+    <string name="photo_edit_pdf_pending">El cambio se guardó, pero la ficha necesita actualizarse. Toque Actualizar ficha para volver a intentarlo.</string>
+    <string name="photo_edit_retry_pdf">Actualizar ficha</string>
+    <string name="photo_roll_save_failed">Fotos sin guardar: %1$d. Siguen aquí para volver a intentarlo.</string>
+    <string name="photo_save_new">Guardar fotos (%1$d)</string>
+    <string name="photo_editor_selected">%1$s · %2$d de %3$d</string>
+    <string name="photo_edit_failed">No se pudo editar la foto. Vuelva a intentarlo.</string>
 </resources>

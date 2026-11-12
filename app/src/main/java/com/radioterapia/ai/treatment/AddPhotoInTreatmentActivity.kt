@@ -1,14 +1,11 @@
 package com.radioterapia.ai.treatment
 
 import android.Manifest
-import android.content.ContentValues
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.MediaActionSound
 import android.net.Uri
-import android.os.Build
 import android.os.Bundle
-import android.provider.MediaStore
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.View
@@ -113,6 +110,14 @@ class AddPhotoInTreatmentActivity : com.radioterapia.ai.BaseActivity() {
     private lateinit var prontuario: String
     private lateinit var nomePastaServidor: String
     private var numeroSimulacao: Int = 1
+    private var modoEdicao = false
+    private var fotoSelecionada: File? = null
+    private var operacaoEmCurso = false
+    private var fichaPendente = false
+    private var houveEdicao = false
+    private var dialogoObservacaoAberto = false
+    private var snapshotEdicao: TreatmentPhotoFetcher.Simulacao? = null
+    private var observacoesConfirmadas: String? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -122,6 +127,13 @@ class AddPhotoInTreatmentActivity : com.radioterapia.ai.BaseActivity() {
         prontuario = intent.getStringExtra(EXTRA_PRONTUARIO) ?: ""
         nomePastaServidor = intent.getStringExtra(EXTRA_PASTA) ?: ""
         numeroSimulacao = intent.getIntExtra(EXTRA_NUM_SIMULACAO, 1)
+        modoEdicao = savedInstanceState?.getBoolean("modo_edicao")
+            ?: intent.getBooleanExtra(EXTRA_EDITAR_FOTOS, false)
+        fichaPendente = savedInstanceState?.getBoolean("ficha_pendente")
+            ?: getSharedPreferences("edicao_fotos", MODE_PRIVATE).getBoolean(chaveFichaPendente(), false)
+        houveEdicao = savedInstanceState?.getBoolean("houve_edicao") ?: false
+        observacoesConfirmadas = getSharedPreferences("edicao_fotos", MODE_PRIVATE)
+            .getString("observacao:${chaveFichaPendente()}", null)
 
         config = AppConfig(this)
         credentials = CredentialStore(this)
@@ -208,8 +220,7 @@ class AddPhotoInTreatmentActivity : com.radioterapia.ai.BaseActivity() {
         cameraExecutor = Executors.newSingleThreadExecutor()
         shutterSound.load(MediaActionSound.SHUTTER_CLICK)
 
-        if (allPermissionsGranted()) startCamera()
-        else ActivityCompat.requestPermissions(this, REQUIRED_PERMISSIONS, REQUEST_PERM)
+        if (!modoEdicao) abrirCamera()
 
         configurarZoomEFlash()
         gridOverlay.visibility = if (config.cameraGrid) View.VISIBLE else View.GONE
@@ -218,15 +229,28 @@ class AddPhotoInTreatmentActivity : com.radioterapia.ai.BaseActivity() {
         btnSalvarEnviar.setOnClickListener { adicionarAoCarrossel() }
         btnDescartar.setOnClickListener { descartar() }
         btnGaleriaAp.setOnClickListener { abrirGaleriaAp() }
+        findViewById<View>(R.id.btnApAdicionarFotos).setOnClickListener {
+            if (!operacaoEmCurso) { voltarParaCamera(); abrirCamera() }
+        }
+        findViewById<View>(R.id.btnApRecortarExistente).setOnClickListener {
+            if (!operacaoEmCurso) fotoSelecionada?.let(::editarFotoSalva)
+        }
+        findViewById<View>(R.id.btnApArquivarExistente).setOnClickListener {
+            if (!operacaoEmCurso) fotoSelecionada?.let(::arquivarFotoSalva)
+        }
+        findViewById<View>(R.id.btnApExcluirExistente).setOnClickListener {
+            if (!operacaoEmCurso) fotoSelecionada?.let(::confirmarExcluirFoto)
+        }
         // Fotos ja gravadas nesta simulacao, para poder refazer uma delas.
         carregarFotosExistentes()
         btnDescartarRolo.setOnClickListener { confirmarDescartarRolo() }
         btnSalvarRolo.setOnClickListener {
-            if (roloFotos.isEmpty()) {
-                android.widget.Toast.makeText(this, R.string.ap_roll_empty,
-                    android.widget.Toast.LENGTH_SHORT).show()
-            } else pedirObservacaoESalvarRolo()
+            if (!operacaoEmCurso) {
+                if (roloFotos.isEmpty()) concluirEdicao() else pedirObservacaoESalvarRolo()
+            }
         }
+        atualizarBotaoRolo()
+        if (modoEdicao) mostrarEditor()
         onBackPressedDispatcher.addCallback(this,
             object : androidx.activity.OnBackPressedCallback(true) {
                 override fun handleOnBackPressed() { confirmarDescartarRolo() }
@@ -236,6 +260,66 @@ class AddPhotoInTreatmentActivity : com.radioterapia.ai.BaseActivity() {
     // A seta ← do cabeçalho seguia direto para finish(), descartando em silêncio
     // as fotos já capturadas no rolo. Agora passa pela MESMA confirmação do back.
     override fun onSupportNavigateUp(): Boolean { confirmarDescartarRolo(); return true }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putBoolean("modo_edicao", modoEdicao)
+        outState.putBoolean("ficha_pendente", fichaPendente)
+        outState.putBoolean("houve_edicao", houveEdicao)
+        super.onSaveInstanceState(outState)
+    }
+
+    private fun abrirCamera() {
+        if (allPermissionsGranted()) startCamera()
+        else ActivityCompat.requestPermissions(this, REQUIRED_PERMISSIONS, REQUEST_PERM)
+    }
+
+    private fun chaveFichaPendente(): String {
+        val pasta = com.radioterapia.ai.util.EdicaoFotosLocais.pastaMaterializada(this, nomePastaServidor, numeroSimulacao)
+        return "$nomePaciente|$prontuario|$pasta|$numeroSimulacao"
+    }
+
+    private fun migrarEstadoParaPastaMaterializada(chaveAnterior: String) {
+        val atual = chaveFichaPendente()
+        if (atual == chaveAnterior) return
+        val prefs = getSharedPreferences("edicao_fotos", MODE_PRIVATE)
+        val edicao = prefs.edit()
+        if (prefs.contains(chaveAnterior)) edicao.putBoolean(atual, prefs.getBoolean(chaveAnterior, false))
+        if (prefs.contains("observacao:$chaveAnterior"))
+            edicao.putString("observacao:$atual", prefs.getString("observacao:$chaveAnterior", null))
+        if (prefs.contains("materializacao:$chaveAnterior"))
+            edicao.putBoolean("materializacao:$atual", prefs.getBoolean("materializacao:$chaveAnterior", false))
+        edicao.remove(chaveAnterior).remove("observacao:$chaveAnterior").remove("materializacao:$chaveAnterior")
+        if (!edicao.commit()) throw java.io.IOException(getString(R.string.storage_path_error))
+    }
+
+    private fun marcarFichaPendente(pendente: Boolean) {
+        fichaPendente = pendente
+        getSharedPreferences("edicao_fotos", MODE_PRIVATE).edit()
+            .apply { if (pendente) putBoolean(chaveFichaPendente(), true) else remove(chaveFichaPendente()) }
+            .apply()
+        if (!pendente) {
+            observacoesConfirmadas = null
+            getSharedPreferences("edicao_fotos", MODE_PRIVATE).edit()
+                .remove("observacao:${chaveFichaPendente()}").apply()
+        }
+    }
+
+    private fun guardarObservacaoConfirmada(texto: String) {
+        observacoesConfirmadas = texto
+        getSharedPreferences("edicao_fotos", MODE_PRIVATE).edit()
+            .putString("observacao:${chaveFichaPendente()}", texto).apply()
+    }
+
+    private fun materializacaoPendente() = getSharedPreferences("edicao_fotos", MODE_PRIVATE)
+        .getBoolean("materializacao:${chaveFichaPendente()}", false)
+
+    private fun marcarMaterializacao(pendente: Boolean) {
+        val gravou = getSharedPreferences("edicao_fotos", MODE_PRIVATE).edit().apply {
+            if (pendente) putBoolean("materializacao:${chaveFichaPendente()}", true)
+            else remove("materializacao:${chaveFichaPendente()}")
+        }.commit()
+        if (!gravou) throw java.io.IOException(getString(R.string.storage_path_error))
+    }
 
     override fun onDestroy() {
         super.onDestroy()
@@ -281,8 +365,10 @@ class AddPhotoInTreatmentActivity : com.radioterapia.ai.BaseActivity() {
                 // Mesma conta da tela de simulacao: a moldura segue a proporcao
                 // do QUADRO, que muda quando o tablet vira.
                 aplicarProporcaoDaMoldura()
-                apMolduraRecorte?.visibility = View.VISIBLE
-                com.radioterapia.ai.ui.anim.Movimento.mostrarAviso(apAvisoEncaixar, apImgPinca)
+                if (!modoEdicao) {
+                    apMolduraRecorte?.visibility = View.VISIBLE
+                    com.radioterapia.ai.ui.anim.Movimento.mostrarAviso(apAvisoEncaixar, apImgPinca)
+                }
             } catch (e: Exception) {
                 Toast.makeText(this, getString(R.string.err_camera, e.message ?: ""), Toast.LENGTH_LONG).show()
             }
@@ -384,6 +470,7 @@ class AddPhotoInTreatmentActivity : com.radioterapia.ai.BaseActivity() {
     }
 
     private fun tirarFoto() {
+        if (operacaoEmCurso || arquivoTemp != null || modoEdicao) return
         if (modoDocumento() && !scannerDocsFalhou) { iniciarScannerDocs(); return }
         renderTabsAp(bloqueadas = true)
         val ic = imageCapture ?: return
@@ -403,7 +490,10 @@ class AddPhotoInTreatmentActivity : com.radioterapia.ai.BaseActivity() {
             object : ImageCapture.OnImageSavedCallback {
                 override fun onError(e: ImageCaptureException) {
                     Toast.makeText(baseContext, getString(R.string.err_generic, e.message ?: ""), Toast.LENGTH_LONG).show()
+                    arquivoTemp?.delete()
+                    arquivoTemp = null
                     btnCapturar.isEnabled = true
+                    renderTabsAp(bloqueadas = false)
                 }
                 override fun onImageSaved(o: ImageCapture.OutputFileResults) {
                     mostrarPreview(arq)
@@ -682,6 +772,13 @@ class AddPhotoInTreatmentActivity : com.radioterapia.ai.BaseActivity() {
     }
 
     private fun voltarParaCamera() {
+        modoEdicao = false
+        findViewById<View>(R.id.layoutApEdicao).visibility = View.GONE
+        findViewById<View>(R.id.layoutApControles).visibility = View.VISIBLE
+        findViewById<View>(R.id.layoutApZoom).visibility = View.VISIBLE
+        findViewById<View>(R.id.tabsCategoria).visibility = View.VISIBLE
+        findViewById<View>(R.id.btnApAdicionarFotos).visibility = View.GONE
+        (btnCapturar.parent as View).visibility = View.VISIBLE
         imgPreview.setImageBitmap(null)
         viewFinder.visibility = View.VISIBLE
         // A moldura volta com o visor: vem outra foto, vale a licao de novo.
@@ -962,23 +1059,30 @@ class AddPhotoInTreatmentActivity : com.radioterapia.ai.BaseActivity() {
      */
     private fun carregarFotosExistentes() {
         kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Main).launch {
-            val (achadas, recusada) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            val (sim, recusada) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                 try {
                     val alvo = resolverPastaAlvo(criar = false)
-                    if (alvo is PastaAlvo.Recusada) return@withContext emptyList<File>() to true
-                    val sims = TreatmentPhotoFetcher(this@AddPhotoInTreatmentActivity)
-                        .buscarSimulacoes(nomePaciente, prontuario)
+                    if (alvo is PastaAlvo.Recusada) return@withContext null to true
+                    val fetcher = TreatmentPhotoFetcher(this@AddPhotoInTreatmentActivity)
+                    val sims = if (!materializacaoPendente() && (alvo is PastaAlvo.Arquivo || alvo is PastaAlvo.Documento))
+                        fetcher.buscarSimulacoesLocais(nomePaciente, prontuario, incluirSemFotos = true)
+                    else fetcher.buscarSimulacoes(nomePaciente, prontuario)
                     // GUARDA: pasta E número, sem alternativa. Estas fotos são as
                     // que o técnico pode excluir, arquivar ou reenquadrar; "a do
                     // mesmo número" ou "a mais recente" pode ser da homônima.
                     val sim = TreatmentPhotoFetcher.simulacaoExata(
                         sims, numeroSimulacao, nomePastaServidor, alvo.nome)
-                    sim?.fotos?.map { it.arquivoLocal }?.sortedBy { it.name }.orEmpty() to false
-                } catch (_: Exception) { emptyList<File>() to false }
+                    sim to false
+                } catch (_: Exception) { null to false }
             }
             if (isFinishing || isDestroyed) return@launch
+            snapshotEdicao = sim
+            val achadas = sim?.fotos?.map { it.arquivoLocal }?.sortedBy { it.name }.orEmpty()
             fotosExistentes = achadas
+            fotoSelecionada = achadas.firstOrNull { it.absolutePath == fotoSelecionada?.absolutePath }
+                ?: achadas.firstOrNull()
             desenharFaixaExistentes()
+            if (modoEdicao) mostrarEditor()
             if (recusada) avisarPastaIncerta(fechar = true)
         }
     }
@@ -990,15 +1094,33 @@ class AddPhotoInTreatmentActivity : com.radioterapia.ai.BaseActivity() {
             return
         }
         layoutExistentes.visibility = View.VISIBLE
-        val lado = (76 * resources.displayMetrics.density).toInt()
+        val lado = resources.getDimensionPixelSize(R.dimen.hist_thumb_size)
         fotosExistentes.forEach { arq ->
-            val img = android.widget.ImageView(this).apply {
-                layoutParams = android.widget.LinearLayout.LayoutParams(lado, lado).apply {
-                    marginEnd = (6 * resources.displayMetrics.density).toInt()
+            val card = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(lado, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                    marginEnd = (8 * resources.displayMetrics.density).toInt()
                 }
-                scaleType = android.widget.ImageView.ScaleType.CENTER_CROP
+                val pad = (3 * resources.displayMetrics.density).toInt()
+                setPadding(pad, pad, pad, pad)
+                isSelected = arq.absolutePath == fotoSelecionada?.absolutePath
+                setBackgroundColor(ContextCompat.getColor(this@AddPhotoInTreatmentActivity,
+                    if (isSelected) R.color.brand_primary_dark else R.color.bg_card))
                 contentDescription = descricaoDaFoto(arq.name)
-                setOnClickListener { acoesDaFoto(arq) }
+                isFocusable = true
+                setOnClickListener {
+                    if (!operacaoEmCurso && arquivoTemp == null) {
+                        fotoSelecionada = arq
+                        modoEdicao = true
+                        desenharFaixaExistentes()
+                        mostrarEditor()
+                    }
+                }
+            }
+            val img = android.widget.ImageView(this).apply {
+                layoutParams = android.widget.LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, lado)
+                scaleType = android.widget.ImageView.ScaleType.CENTER_CROP
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             }
             // Miniatura subsampleada: a faixa pode ter dezenas de fotos, e
             // carregar cada JPEG inteiro estoura a memoria do tablet.
@@ -1008,34 +1130,70 @@ class AddPhotoInTreatmentActivity : com.radioterapia.ai.BaseActivity() {
             } catch (_: Exception) {
                 img.setImageResource(R.drawable.bg_sem_foto)
             }
-            faixaExistentes.addView(img)
+            card.addView(img)
+            card.addView(TextView(this).apply {
+                text = descricaoDaFoto(arq.name)
+                setTextColor(ContextCompat.getColor(this@AddPhotoInTreatmentActivity, R.color.text_primary))
+                setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, resources.getDimension(R.dimen.hist_sub2_text))
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
+                gravity = android.view.Gravity.CENTER
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            })
+            faixaExistentes.addView(card)
         }
     }
 
-    /**
-     * Menu da foto ja gravada: girar/recortar, ARQUIVAR ou excluir.
-     *
-     * Arquivar fica ANTES de excluir de proposito. Na maioria das vezes o que o
-     * tecnico quer e tirar a foto da ficha impressa — enquadramento ruim, foto
-     * repetida, acessorio que mudou — e nao destruir o registro do atendimento.
-     * Com so "excluir" a mao, a unica saida para "sai da ficha" era apagar.
-     */
-    private fun acoesDaFoto(arq: java.io.File) {
-        val opcoes = arrayOf(
-            getString(R.string.photo_edit_rotate),
-            getString(R.string.arq_arquivar),
-            getString(R.string.rub_excluir))
-        android.app.AlertDialog.Builder(this)
-            .setTitle(R.string.photo_existing_title)
-            .setItems(opcoes) { _, i ->
-                when (i) {
-                    0 -> editarFotoSalva(arq)
-                    1 -> arquivarFotoSalva(arq)
-                    else -> confirmarExcluirFoto(arq)
-                }
-            }
-            .setNegativeButton(R.string.cancel, null)
-            .show()
+    /** Edição à vista: imagem, seleção e ações no mesmo lugar, sem menu oculto. */
+    private fun mostrarEditor() {
+        modoEdicao = true
+        viewFinder.visibility = View.GONE
+        gridOverlay.visibility = View.GONE
+        apMolduraRecorte?.visibility = View.GONE
+        apAvisoEncaixar?.visibility = View.GONE
+        apCropPreview.visibility = View.GONE
+        apBtnGirarVisor.visibility = View.GONE
+        layoutPosFoto.visibility = View.GONE
+        findViewById<View>(R.id.layoutApControles).visibility = View.GONE
+        findViewById<View>(R.id.layoutApZoom).visibility = View.GONE
+        findViewById<View>(R.id.tabsCategoria).visibility = View.GONE
+        (btnCapturar.parent as View).visibility = View.GONE
+        findViewById<View>(R.id.btnApAdicionarFotos).visibility = View.VISIBLE
+        findViewById<View>(R.id.layoutApRolo).visibility = View.VISIBLE
+        findViewById<View>(R.id.layoutApEdicao).visibility = View.VISIBLE
+        val selecionada = fotoSelecionada
+        imgPreview.visibility = View.VISIBLE
+        imgPreview.setImageBitmap(selecionada?.let {
+            com.radioterapia.ai.util.ImagemUtils.decodificarComExif(it, 1600)
+        })
+        findViewById<TextView>(R.id.txtApFotoSelecionada).text = if (selecionada == null)
+            getString(R.string.photo_editor_hint)
+        else getString(R.string.photo_editor_selected, descricaoDaFoto(selecionada.name),
+            fotosExistentes.indexOf(selecionada) + 1, fotosExistentes.size)
+        atualizarBotaoRolo()
+    }
+
+    private fun definirOperacao(emCurso: Boolean) {
+        operacaoEmCurso = emCurso
+        listOf(R.id.btnApAdicionarFotos, R.id.btnApGaleria, R.id.btnApSalvarRolo,
+            R.id.btnApDescartarRolo, R.id.btnApCapturar, R.id.btnApSalvarEnviar,
+            R.id.btnApDescartar).forEach { findViewById<View>(it).isEnabled = !emCurso }
+        listOf(R.id.btnApRecortarExistente, R.id.btnApArquivarExistente,
+            R.id.btnApExcluirExistente).forEach {
+            findViewById<View>(it).isEnabled = !emCurso && fotoSelecionada != null
+        }
+        renderTabsAp(bloqueadas = emCurso || arquivoTemp != null)
+    }
+
+    private fun concluirEdicao() {
+        if (operacaoEmCurso) return
+        if (!fichaPendente) { finalizar(); return }
+        definirOperacao(true)
+        CoroutineScope(Dispatchers.Main).launch {
+            try {
+                if (regerarFichaAposMudanca()) finalizar()
+            } finally { definirOperacao(false) }
+        }
     }
 
     /**
@@ -1046,32 +1204,49 @@ class AddPhotoInTreatmentActivity : com.radioterapia.ai.BaseActivity() {
      * corresponder ao que esta em disco.
      */
     private fun arquivarFotoSalva(arq: java.io.File) {
+        executarEdicaoFoto(arq, "Foto arquivada (saiu da ficha, mantida em disco)", R.string.arq_arquivar_falha) { alvo ->
+            if (alvo is PastaAlvo.Documento) arquivarDocumento(alvo.pasta, arq)
+            else FotosArquivadas.arquivar(arq) != null
+        }
+    }
+
+    private fun executarEdicaoFoto(arq: File, descricao: String, erro: Int = R.string.photo_delete_fail,
+                                   alterar: (PastaAlvo) -> Boolean) {
+        if (operacaoEmCurso) return
+        if (snapshotEdicao?.origem == TreatmentPhotoFetcher.Origem.SERVIDOR || materializacaoPendente()) {
+            avisarPastaIncerta(fechar = false)
+            return
+        }
+        definirOperacao(true)
         txtProgresso.visibility = View.VISIBLE
         txtProgresso.text = getString(R.string.ap_finishing)
-        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Main).launch {
-            // null: pasta do paciente incerta, nada foi movido.
-            val ok = kotlinx.coroutines.withContext<Boolean?>(kotlinx.coroutines.Dispatchers.IO) {
-                if (!podeAlterarFotoSalva(arq)) return@withContext null
-                com.radioterapia.ai.util.FotosArquivadas.arquivar(arq) != null
-            }
-            if (isFinishing || isDestroyed) return@launch
-            if (ok == null) {
-                avisarPastaIncerta(fechar = false)
-                return@launch
-            }
-            if (!ok) {
-                txtProgresso.visibility = View.GONE
-                android.widget.Toast.makeText(this@AddPhotoInTreatmentActivity,
-                    R.string.arq_arquivar_falha, android.widget.Toast.LENGTH_LONG).show()
-                return@launch
-            }
-            auditLogger.registrar(
-                AuditLogger.Tipo.EDIT, "Foto arquivada (saiu da ficha, mantida em disco)",
-                mapOf("paciente" to nomePaciente, "arquivo" to arq.name,
-                      "simulacao" to numeroSimulacao))
-            regerarFichaAposMudanca()
-            android.widget.Toast.makeText(this@AddPhotoInTreatmentActivity,
-                R.string.arq_arquivada_ok, android.widget.Toast.LENGTH_LONG).show()
+        CoroutineScope(Dispatchers.Main).launch {
+            try {
+                var pastaAlterada: String? = null
+                val ok = withContext(Dispatchers.IO) {
+                    try {
+                        val alvo = resolverPastaAlvo(criar = false)
+                        if (!podeAlterarFotoSalva(arq, alvo)) null
+                        else alterar(alvo).also { if (it) pastaAlterada = alvo.nome }
+                    }
+                    catch (_: Exception) { false }
+                }
+                if (isFinishing || isDestroyed) return@launch
+                if (ok == null) { avisarPastaIncerta(fechar = false); return@launch }
+                if (!ok) {
+                    txtProgresso.visibility = View.GONE
+                    Toast.makeText(this@AddPhotoInTreatmentActivity, erro, Toast.LENGTH_LONG).show()
+                    return@launch
+                }
+                houveEdicao = true
+                pastaAlterada?.let {
+                    com.radioterapia.ai.util.EdicaoFotosLocais.marcar(this@AddPhotoInTreatmentActivity, it, numeroSimulacao)
+                }
+                marcarFichaPendente(true)
+                auditLogger.registrar(AuditLogger.Tipo.EDIT, descricao,
+                    mapOf("paciente" to nomePaciente, "arquivo" to arq.name, "simulacao" to numeroSimulacao))
+                regerarFichaAposMudanca()
+            } finally { definirOperacao(false) }
         }
     }
 
@@ -1082,7 +1257,9 @@ class AddPhotoInTreatmentActivity : com.radioterapia.ai.BaseActivity() {
      * reenquadrar — e as tres copias ja tinham comecado a divergir no nome do
      * arquivo gerado. O nome sai de um lugar so ([nomeFichaGuardada]).
      */
-    private suspend fun regerarFichaAposMudanca() {
+    private suspend fun regerarFichaAposMudanca(): Boolean {
+        txtProgresso.visibility = View.VISIBLE
+        txtProgresso.text = getString(R.string.ap_finishing)
         val instante = System.currentTimeMillis()
         // Pasta resolvida sem criar: a ficha só é regravada na pasta exata
         // deste paciente. Incerta, nenhuma ficha é gerada nem apagada.
@@ -1092,20 +1269,21 @@ class AddPhotoInTreatmentActivity : com.radioterapia.ai.BaseActivity() {
         if (alvo is PastaAlvo.Recusada) {
             avisarPastaIncerta(fechar = false)
             carregarFotosExistentes()
-            return
+            return false
         }
-        val pdf = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-            try { regerarPdf(alvo, observacoesAtuais(alvo), instante) } catch (_: Exception) { null }
+        val salvo = withContext(Dispatchers.IO) {
+            try {
+                val pdf = regerarPdf(alvo, observacoesConfirmadas ?: observacoesAtuais(alvo), instante)
+                    ?: return@withContext false
+                salvarPdfNaPastaPaciente(pdf, nomeFichaGuardada(instante), alvo)
+                true
+            } catch (_: Exception) { false }
         }
-        if (pdf != null) {
-            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                try {
-                    salvarPdfNaPastaPaciente(pdf, nomeFichaGuardada(instante), alvo)
-                } catch (_: Exception) {}
-            }
-        }
-        txtProgresso.visibility = View.GONE
+        marcarFichaPendente(!salvo)
+        txtProgresso.text = getString(if (salvo) R.string.photo_edit_saved else R.string.photo_edit_pdf_pending)
+        atualizarBotaoRolo()
         carregarFotosExistentes()
+        return salvo
     }
 
     /**
@@ -1121,22 +1299,38 @@ class AddPhotoInTreatmentActivity : com.radioterapia.ai.BaseActivity() {
      * a partir dele devolve o enquadramento inteiro para reescolher.
      */
     private fun editarFotoSalva(arq: java.io.File) {
-        // O par e procurado nas grafias que existem em campo (NomeArquivo).
-        val fonte = NomeArquivo.originalDe(arq) ?: arq
-        try {
-            // Trabalha numa COPIA: se o tecnico cancelar no meio, a foto gravada
-            // fica intacta. Sobrescrever direto arriscaria perder a original.
-            val tmp = java.io.File(cacheDir, "editar_${System.currentTimeMillis()}.jpg")
-            fonte.copyTo(tmp, overwrite = true)
-            fotoSendoEditada = arq
-            recortarFotoSalva.launch(
-                Intent(this, com.radioterapia.ai.crop.CropActivity::class.java).apply {
-                    putExtra(com.radioterapia.ai.crop.CropActivity.EXTRA_PATH, tmp.absolutePath)
-                    putExtra(com.radioterapia.ai.crop.CropActivity.EXTRA_ARQUIVO_TMP, tmp.absolutePath)
-                })
-        } catch (_: Exception) {
-            android.widget.Toast.makeText(this, R.string.photo_delete_fail,
-                android.widget.Toast.LENGTH_SHORT).show()
+        if (operacaoEmCurso) return
+        if (snapshotEdicao?.origem == TreatmentPhotoFetcher.Origem.SERVIDOR || materializacaoPendente()) {
+            avisarPastaIncerta(fechar = false)
+            return
+        }
+        definirOperacao(true)
+        CoroutineScope(Dispatchers.Main).launch {
+            try {
+                val tmp = withContext(Dispatchers.IO) {
+                    val alvo = resolverPastaAlvo(criar = false)
+                    check(podeAlterarFotoSalva(arq, alvo))
+                    val copia = File.createTempFile("editar_", ".jpg", cacheDir)
+                    try {
+                        if (alvo is PastaAlvo.Documento) {
+                            val fonte = documentosOriginais(alvo.pasta, arq.name).firstOrNull()
+                                ?: alvo.pasta.findFile(arq.name)
+                                ?: throw java.io.IOException(getString(R.string.storage_path_error))
+                            copiarDocumentoParaArquivo(fonte, copia)
+                        } else (NomeArquivo.originalDe(arq) ?: arq).copyTo(copia, overwrite = true)
+                        copia
+                    } catch (e: Exception) { copia.delete(); throw e }
+                }
+                if (isFinishing || isDestroyed) { tmp.delete(); return@launch }
+                fotoSendoEditada = arq
+                recortarFotoSalva.launch(
+                    Intent(this@AddPhotoInTreatmentActivity, com.radioterapia.ai.crop.CropActivity::class.java).apply {
+                        putExtra(com.radioterapia.ai.crop.CropActivity.EXTRA_PATH, tmp.absolutePath)
+                        putExtra(com.radioterapia.ai.crop.CropActivity.EXTRA_ARQUIVO_TMP, tmp.absolutePath)
+                    })
+            } catch (_: Exception) {
+                Toast.makeText(this@AddPhotoInTreatmentActivity, R.string.photo_edit_failed, Toast.LENGTH_SHORT).show()
+            } finally { definirOperacao(false) }
         }
     }
 
@@ -1158,46 +1352,22 @@ class AddPhotoInTreatmentActivity : com.radioterapia.ai.BaseActivity() {
 
     /** Grava o novo enquadramento por cima e regenera a ficha. */
     private fun substituirFotoSalva(alvo: java.io.File, novo: java.io.File) {
-        txtProgresso.visibility = View.VISIBLE
-        txtProgresso.text = getString(R.string.ap_finishing)
-        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Main).launch {
-            // null: pasta do paciente incerta, a foto gravada ficou intacta.
-            val ok = kotlinx.coroutines.withContext<Boolean?>(kotlinx.coroutines.Dispatchers.IO) {
-                if (!podeAlterarFotoSalva(alvo)) {
-                    novo.delete()
-                    return@withContext null
-                }
-                try {
-                    novo.copyTo(alvo, overwrite = true)
-                    novo.delete()
-                    // O EXIF e reescrito para a foto editada continuar
-                    // rastreavel ao paciente e a simulacao.
-                    try {
-                        ExifWatermark.aplicar(this@AddPhotoInTreatmentActivity, alvo,
-                            nomePaciente, "EDICAO_${System.currentTimeMillis()}",
-                            "REENQUADRADA")
-                    } catch (_: Exception) {}
-                    true
-                } catch (_: Exception) { false }
-            }
-            if (isFinishing || isDestroyed) return@launch
-            if (ok == null) {
-                avisarPastaIncerta(fechar = false)
-                return@launch
-            }
-            if (!ok) {
-                txtProgresso.visibility = View.GONE
-                android.widget.Toast.makeText(this@AddPhotoInTreatmentActivity,
-                    R.string.photo_delete_fail, android.widget.Toast.LENGTH_LONG).show()
-                return@launch
-            }
-            auditLogger.registrar(
-                AuditLogger.Tipo.EDIT, "Foto reenquadrada em simulacao finalizada",
-                mapOf("paciente" to nomePaciente, "arquivo" to alvo.name,
-                      "simulacao" to numeroSimulacao))
-            regerarFichaAposMudanca()
-            android.widget.Toast.makeText(this@AddPhotoInTreatmentActivity,
-                R.string.photo_edited, android.widget.Toast.LENGTH_SHORT).show()
+        executarEdicaoFoto(alvo, "Foto reenquadrada em simulacao finalizada", R.string.photo_edit_failed) { pasta ->
+            try {
+                ExifWatermark.aplicar(this, novo, nomePaciente,
+                    "EDICAO_${System.currentTimeMillis()}", "REENQUADRADA")
+            } catch (_: Exception) {}
+            if (pasta is PastaAlvo.Documento) {
+                substituirDocumento(pasta.pasta, alvo.name, novo)
+                // O cache não determina sucesso da gravação na origem SAF.
+                try { copiarAtomico(novo, alvo) } catch (_: Exception) { alvo.delete() }
+            } else copiarAtomico(novo, alvo)
+            // Galeria é uma cópia auxiliar. Falha nela não desfaz a edição
+            // clínica nem impede a regeneração da ficha.
+            try { com.radioterapia.ai.util.GaleriaFotos.salvar(this, novo, alvo.name) }
+            catch (_: Exception) {}
+            novo.delete()
+            true
         }
     }
 
@@ -1228,46 +1398,21 @@ class AddPhotoInTreatmentActivity : com.radioterapia.ai.BaseActivity() {
      * corresponder ao que esta em disco — que e achado de auditoria, nao bug.
      */
     private fun excluirFoto(arq: java.io.File) {
-        txtProgresso.visibility = View.VISIBLE
-        txtProgresso.text = getString(R.string.ap_finishing)
-        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Main).launch {
-            // null: pasta do paciente incerta, nada foi apagado.
-            val ok = kotlinx.coroutines.withContext<Boolean?>(kotlinx.coroutines.Dispatchers.IO) {
-                if (!podeAlterarFotoSalva(arq)) return@withContext null
-                try {
-                    val apagou = !arq.exists() || arq.delete()
-                    // O "_ORIGINAL" e o quadro cheio da mesma foto: manter um
-                    // sem o outro deixaria a pasta com um original orfao, que
-                    // o sincronizador levaria para o servidor sem par. Sai
-                    // toda grafia de par que existir (NomeArquivo).
-                    val pai = arq.parentFile
-                    if (pai != null) {
-                        NomeArquivo.candidatosOriginal(arq.name)
-                            .map { java.io.File(pai, it) }
-                            .filter { it.exists() }
-                            .forEach { it.delete() }
-                    }
-                    apagou
-                } catch (_: Exception) { false }
+        executarEdicaoFoto(arq, "Foto excluida de simulacao finalizada") { alvo ->
+            val apagou = if (alvo is PastaAlvo.Documento) {
+                val doc = alvo.pasta.findFile(arq.name) ?: return@executarEdicaoFoto false
+                val excluiu = doc.delete()
+                if (excluiu) {
+                    documentosOriginais(alvo.pasta, arq.name).forEach { it.delete() }
+                    arq.delete()
+                }
+                excluiu
+            } else !arq.exists() || arq.delete()
+            if (apagou) arq.parentFile?.let { pai ->
+                NomeArquivo.candidatosOriginal(arq.name).map { File(pai, it) }
+                    .filter { it.exists() }.forEach { it.delete() }
             }
-            if (isFinishing || isDestroyed) return@launch
-            if (ok == null) {
-                avisarPastaIncerta(fechar = false)
-                return@launch
-            }
-            if (!ok) {
-                txtProgresso.visibility = View.GONE
-                android.widget.Toast.makeText(this@AddPhotoInTreatmentActivity,
-                    R.string.photo_delete_fail, android.widget.Toast.LENGTH_LONG).show()
-                return@launch
-            }
-            auditLogger.registrar(
-                AuditLogger.Tipo.EDIT, "Foto excluida de simulacao finalizada",
-                mapOf("paciente" to nomePaciente, "arquivo" to arq.name,
-                      "simulacao" to numeroSimulacao))
-            regerarFichaAposMudanca()
-            android.widget.Toast.makeText(this@AddPhotoInTreatmentActivity,
-                R.string.photo_deleted, android.widget.Toast.LENGTH_SHORT).show()
+            apagou
         }
     }
 
@@ -1277,20 +1422,36 @@ class AddPhotoInTreatmentActivity : com.radioterapia.ai.BaseActivity() {
     } catch (_: Exception) { "" }
 
     private fun atualizarBotaoRolo() {
-        btnSalvarRolo.text = if (roloFotos.isEmpty())
-            getString(R.string.ap_save_roll_zero)
-        else getString(R.string.ap_save_roll, roloFotos.size)
+        btnSalvarRolo.text = when {
+            roloFotos.isNotEmpty() -> getString(R.string.photo_save_new, roloFotos.size)
+            fichaPendente -> getString(R.string.photo_edit_retry_pdf)
+            else -> getString(R.string.finish_close)
+        }
+        btnDescartarRolo.visibility = if (roloFotos.isEmpty()) View.GONE else View.VISIBLE
+        definirOperacao(operacaoEmCurso)
     }
 
     private fun confirmarDescartarRolo() {
-        if (roloFotos.isEmpty()) { finish(); return }
+        if (operacaoEmCurso) return
+        if (arquivoTemp != null) { descartar(); return }
+        if (roloFotos.isEmpty()) {
+            if (fichaPendente) AlertDialog.Builder(this)
+                .setTitle(R.string.hc_finish_error)
+                .setMessage(R.string.photo_edit_pdf_pending)
+                .setPositiveButton(R.string.photo_edit_retry_pdf) { _, _ -> concluirEdicao() }
+                .setNegativeButton(R.string.finish_close) { _, _ -> finalizar() }
+                .show()
+            else finalizar()
+            return
+        }
         AlertDialog.Builder(this)
             .setTitle(R.string.ap_discard_roll)
             .setMessage(getString(R.string.ap_discard_roll_confirm, roloFotos.size))
             .setPositiveButton(R.string.confirm) { _, _ ->
                 roloFotos.forEach { it.first.delete() }
                 roloFotos.clear()
-                finish()
+                if (!fichaPendente) marcarFichaPendente(false)
+                confirmarDescartarRolo()
             }
             .setNegativeButton(R.string.cancel, null)
             .show()
@@ -1298,9 +1459,20 @@ class AddPhotoInTreatmentActivity : com.radioterapia.ai.BaseActivity() {
 
     /** Salva e envia TODAS as fotos do rolo, depois regenera o PDF uma única vez. */
     private fun processarRoloESalvar(observacoes: String) {
+        if (operacaoEmCurso) return
+        val snapshot = snapshotEdicao
+        if (snapshot == null) {
+            carregarFotosExistentes()
+            Toast.makeText(this, R.string.ap_pasta_incerta, Toast.LENGTH_LONG).show()
+            return
+        }
+        guardarObservacaoConfirmada(observacoes)
+        definirOperacao(true)
         txtProgresso.visibility = View.VISIBLE
         txtProgresso.text = getString(R.string.saving_locally)
         CoroutineScope(Dispatchers.Main).launch {
+            var finalizacaoIniciada = false
+            try {
             var falhas = 0
             // A pasta é resolvida UMA vez, antes de qualquer gravação. Incerta
             // (homônima de outro prontuário, ou homônimas sem prontuário), ou sem
@@ -1311,10 +1483,12 @@ class AddPhotoInTreatmentActivity : com.radioterapia.ai.BaseActivity() {
             }
             if (isFinishing || isDestroyed) return@launch
             if (alvo is PastaAlvo.Recusada) {
+                definirOperacao(false)
                 avisarPastaIncerta(fechar = false)
                 return@launch
             }
             if (alvo is PastaAlvo.Nenhuma) {
+                definirOperacao(false)
                 txtProgresso.visibility = View.GONE
                 AlertDialog.Builder(this@AddPhotoInTreatmentActivity)
                     .setTitle(R.string.hc_finish_error)
@@ -1323,6 +1497,9 @@ class AddPhotoInTreatmentActivity : com.radioterapia.ai.BaseActivity() {
                     .show()
                 return@launch
             }
+            withContext(Dispatchers.IO) { materializarSnapshotRemoto(snapshot, alvo) }
+            if (snapshot.origem == TreatmentPhotoFetcher.Origem.SERVIDOR) carregarFotosExistentes()
+            val salvas = mutableListOf<Pair<File, Category>>()
             withContext(Dispatchers.IO) {
                 // A contagem de cada tipo CONTINUA a da pasta: os nomes ja
                 // gravados sao lidos uma vez, antes do lote, e cada foto do lote
@@ -1341,8 +1518,11 @@ class AddPhotoInTreatmentActivity : com.radioterapia.ai.BaseActivity() {
                         val nomeArq = NomeArquivo.montar(nomePaciente, tipo, numeroSimulacao,
                             System.currentTimeMillis(), n, "jpg", NomeArquivo.Contexto.TRATAMENTO)
                         salvarLocalmente(tmp, nomeArq, alvo)
+                        // A foto já está segura na pasta. Erro de rede não a
+                        // devolve ao rolo: reenviar como nova criaria duplicata.
+                        salvas.add(tmp to cat)
                         if (cat.unico) arquivarAnterioresDoTipo(tipo, nomeArq, alvo)
-                        enviarFotoTodosDestinos(tmp, nomeArq)
+                        try { enviarFotoTodosDestinos(tmp, nomeArq) } catch (_: Exception) {}
                         tmp.delete()
                     } catch (_: Exception) { falhas++ }
                 }
@@ -1351,24 +1531,42 @@ class AddPhotoInTreatmentActivity : com.radioterapia.ai.BaseActivity() {
                 AuditLogger.Tipo.UPLOAD, "Rolo de fotos adicionado no tratamento",
                 mapOf("paciente" to nomePaciente, "pasta" to nomePastaServidor,
                       "fotos" to roloFotos.size.toString(), "falhas" to falhas.toString()))
-            roloFotos.clear()
+            roloFotos.removeAll(salvas.toSet())
+            if (salvas.isNotEmpty()) {
+                houveEdicao = true
+                alvo.nome?.let { com.radioterapia.ai.util.EdicaoFotosLocais.marcar(this@AddPhotoInTreatmentActivity, it, numeroSimulacao) }
+            }
             atualizarBotaoRolo()
-            if (falhas > 0) android.widget.Toast.makeText(this@AddPhotoInTreatmentActivity,
-                "Algumas fotos ficaram pendentes de envio ($falhas).",
-                android.widget.Toast.LENGTH_LONG).show()
+            if (roloFotos.isNotEmpty()) {
+                if (salvas.isNotEmpty()) { marcarFichaPendente(true); regerarFichaAposMudanca() }
+                txtProgresso.visibility = View.VISIBLE
+                txtProgresso.text = getString(R.string.photo_roll_save_failed, roloFotos.size)
+                definirOperacao(false)
+                return@launch
+            }
+            marcarFichaPendente(true)
+            finalizacaoIniciada = true
             finalizarComPdf(observacoes, alvo)
+            } catch (e: Exception) {
+                txtProgresso.visibility = View.VISIBLE
+                txtProgresso.text = getString(R.string.err_generic, e.message.orEmpty())
+            } finally {
+                if (!finalizacaoIniciada) definirOperacao(false)
+            }
         }
     }
 
     /** Observação ÚNICA ao salvar o rolo: mostra a observação em uso (editável). */
     private fun pedirObservacaoESalvarRolo() {
+        if (operacaoEmCurso || dialogoObservacaoAberto) return
+        dialogoObservacaoAberto = true
         CoroutineScope(Dispatchers.Main).launch {
             val obsAtual = withContext(Dispatchers.IO) {
                 try {
                     // Lê a observação da simulação ORIGINAL para pré-preencher o
                     // campo, da pasta de registros deste paciente: a de uma
                     // homônima iria para a ficha deste ao salvar.
-                    observacoesAtuais(resolverPastaAlvo(criar = false))
+                    observacoesConfirmadas ?: observacoesAtuais(resolverPastaAlvo(criar = false))
                 } catch (_: Exception) { "" }
             }
             val cont = android.widget.LinearLayout(this@AddPhotoInTreatmentActivity).apply {
@@ -1426,6 +1624,7 @@ class AddPhotoInTreatmentActivity : com.radioterapia.ai.BaseActivity() {
                     processarRoloESalvar(edt.text.toString().trim())
                 }
                 .setNegativeButton(R.string.cancel, null)
+                .setOnDismissListener { dialogoObservacaoAberto = false }
                 .show()
         }
     }
@@ -1440,10 +1639,15 @@ class AddPhotoInTreatmentActivity : com.radioterapia.ai.BaseActivity() {
                 val instante = System.currentTimeMillis()
                 val pdfRegerado = withContext(Dispatchers.IO) { regerarPdf(alvo, observacoes, instante) }
                 if (pdfRegerado != null) {
-                    val nomePdfNovo = nomeFichaGuardada(instante)
-                    withContext(Dispatchers.IO) { salvarPdfNaPastaPaciente(pdfRegerado, nomePdfNovo, alvo) }
+                    val nomePdfNovo = withContext(Dispatchers.IO) {
+                        salvarPdfNaPastaPaciente(pdfRegerado, nomeFichaGuardada(instante), alvo)
+                    }
+                    marcarFichaPendente(false)
+                    houveEdicao = true
                     txtProgresso.text = getString(R.string.hc_sending_new_pdf)
-                    withContext(Dispatchers.IO) { enviarPdfTodosDestinos(pdfRegerado, nomePdfNovo) }
+                    withContext(Dispatchers.IO) {
+                        try { enviarPdfTodosDestinos(pdfRegerado, nomePdfNovo) } catch (_: Exception) {}
+                    }
                     auditLogger.registrar(
                         AuditLogger.Tipo.UPLOAD, "PDF regenerado ao finalizar adição de fotos",
                         mapOf("paciente" to nomePaciente, "pasta" to nomePastaServidor))
@@ -1470,20 +1674,26 @@ class AddPhotoInTreatmentActivity : com.radioterapia.ai.BaseActivity() {
                         .setNegativeButton(R.string.finish_close) { _, _ -> finalizar() }
                         .show()
                 } else {
-                    txtProgresso.visibility = View.GONE
+                    txtProgresso.visibility = View.VISIBLE
+                    txtProgresso.text = getString(R.string.photo_edit_pdf_pending)
                     AlertDialog.Builder(this@AddPhotoInTreatmentActivity)
                         .setTitle(getString(R.string.hc_photos_saved))
                         .setMessage(getString(R.string.hc_photos_saved_no_pdf))
-                        .setPositiveButton(R.string.ok) { _, _ -> finalizar() }
+                        .setPositiveButton(R.string.ok, null)
                         .show()
                 }
             } catch (e: Exception) {
-                txtProgresso.visibility = View.GONE
+                txtProgresso.visibility = View.VISIBLE
+                txtProgresso.text = getString(if (fichaPendente) R.string.photo_edit_pdf_pending else R.string.photo_edit_saved)
                 AlertDialog.Builder(this@AddPhotoInTreatmentActivity)
                     .setTitle(getString(R.string.hc_finish_error))
                     .setMessage(getString(R.string.err_generic, e.message ?: ""))
-                    .setPositiveButton(R.string.ok) { _, _ -> finalizar() }
+                    .setPositiveButton(R.string.ok, null)
                     .show()
+            } finally {
+                definirOperacao(false)
+                atualizarBotaoRolo()
+                carregarFotosExistentes()
             }
         }
     }
@@ -1504,6 +1714,7 @@ class AddPhotoInTreatmentActivity : com.radioterapia.ai.BaseActivity() {
     }
 
     private fun finalizar() {
+        setResult(if (houveEdicao) RESULT_OK else RESULT_CANCELED)
         arquivoTemp = null
         finish()
     }
@@ -1524,7 +1735,9 @@ class AddPhotoInTreatmentActivity : com.radioterapia.ai.BaseActivity() {
         // resolvedor por nome poderia achar a pasta de outra paciente.
         if (alvo !is PastaAlvo.Arquivo && alvo !is PastaAlvo.Documento) return null
         val fetcher = TreatmentPhotoFetcher(this)
-        val sims = fetcher.buscarSimulacoes(nomePaciente, prontuario)
+        // Após editar, a fonte é a pasta local confirmada. Backup remoto é de
+        // uma via e conserva fotos excluídas: relê-lo ressuscitaria a foto no PDF.
+        val sims = fetcher.buscarSimulacoesLocais(nomePaciente, prontuario, incluirSemFotos = true)
         // Casa pela pasta E pelo NUMERO da simulacao. So a pasta nao basta:
         // varias simulacoes dividem o mesmo diretorio do paciente, e casar
         // apenas pelo nome da pasta regeneraria o PDF da simulacao errada.
@@ -1534,7 +1747,17 @@ class AddPhotoInTreatmentActivity : com.radioterapia.ai.BaseActivity() {
         // primeiro; a resolvida para gravar entra quando a aberta e de outro
         // layout (servidor) e nao aparece na busca local.
         val sim = TreatmentPhotoFetcher.simulacaoExata(
-            sims, numeroSimulacao, nomePastaServidor, alvo.nome) ?: return null
+            sims, numeroSimulacao, nomePastaServidor, alvo.nome) ?: run {
+            val aindaHaFoto = nomesNaPastaDoPaciente(alvo).any { nome ->
+                (nome.endsWith(".jpg", true) || nome.endsWith(".jpeg", true)) &&
+                    !NomeArquivo.ehOriginal(nome) && NomeArquivo.numeroSimulacao(nome) == numeroSimulacao
+            }
+            if (aindaHaFoto) return null
+            // Excluir a última imagem deve produzir uma ficha sem ela. A
+            // identidade vem do resolvedor de pasta, nunca de outra simulação.
+            TreatmentPhotoFetcher.Simulacao(nomePaciente, alvo.nome ?: return null,
+                numeroSimulacao, instante, emptyList(), TreatmentPhotoFetcher.Origem.LOCAL_TABLET)
+        }
 
         // Ordena: rosto, etiqueta, posicionamentos, TODOS os acessórios
         val ordenadas = mutableListOf<File>()
@@ -1579,7 +1802,9 @@ class AddPhotoInTreatmentActivity : com.radioterapia.ai.BaseActivity() {
         // a observação não é gravada e a ficha sai sem a página de Time-Out:
         // a de outra paciente traria os alertas dela.
         val pastaSim = pastaDosRegistros(alvo)
-        pastaSim?.let { com.radioterapia.ai.util.ObsStore.gravar(it, numeroSimulacao, observacoes) }
+        if (pastaSim == null || !com.radioterapia.ai.util.ObsStore.gravar(pastaSim, numeroSimulacao, observacoes) ||
+            com.radioterapia.ai.util.ObsStore.ler(pastaSim, numeroSimulacao) != observacoes.trim())
+            throw java.io.IOException(getString(R.string.err_obs_save))
         val toReg = pastaSim?.let { com.radioterapia.ai.util.TimeOutStore.ler(it, numeroSimulacao) }
         val timeOut = if (toReg != null && toReg.ativo)
             PdfBuilder.DadosTimeOut(toReg.medico, toReg.sitio, toReg.riscoQueda,
@@ -1651,40 +1876,33 @@ class AddPhotoInTreatmentActivity : com.radioterapia.ai.BaseActivity() {
      * Também faz cópia no rolo da câmera (best-effort).
      */
     private fun salvarLocalmente(foto: File, nomeArquivo: String, alvo: PastaAlvo) {
-        try {
-            when (alvo) {
+        when (alvo) {
                 is PastaAlvo.Documento -> {
                     val pastaPac = alvo.pasta
-                    pastaPac.findFile(nomeArquivo)?.delete()
-                    val doc = pastaPac.createFile("image/jpeg", nomeArquivo) ?: return
-                    contentResolver.openOutputStream(doc.uri)?.use { saida ->
-                        foto.inputStream().use { it.copyTo(saida) }
+                    com.radioterapia.ai.util.GaleriaFotos.protegerAcervo(this, pastaPac)
+                    val doc = pastaPac.createFile("image/jpeg", nomeArquivo)
+                        ?: throw java.io.IOException(getString(R.string.storage_path_error))
+                    try {
+                        val stream = contentResolver.openOutputStream(doc.uri)
+                            ?: throw java.io.IOException(getString(R.string.storage_path_error))
+                        stream.use { saida -> foto.inputStream().use { it.copyTo(saida) } }
+                    } catch (e: Exception) {
+                        doc.delete()
+                        throw e
                     }
                 }
-                is PastaAlvo.Arquivo -> foto.copyTo(File(alvo.pasta, nomeArquivo), overwrite = true)
-                else -> return
+                is PastaAlvo.Arquivo -> copiarAtomico(foto, File(alvo.pasta, nomeArquivo))
+                else -> throw java.io.IOException(getString(R.string.storage_path_error))
             }
             // GATILHO: foto de tratamento tambem e documentacao de
             // posicionamento, e chega dias depois da simulacao — se so a
             // simulacao disparasse o envio, o que se acrescenta durante o
             // tratamento esperaria o periodo configurado para sair do tablet.
-            com.radioterapia.ai.sync.SyncWorker.aoSalvarFoto(this)
-        } catch (_: Exception) {}
+            try { com.radioterapia.ai.sync.SyncWorker.aoSalvarFoto(this) } catch (_: Exception) {}
 
         // Cópia no rolo (Pictures/PhotoID_RT) — o rolo não aceita PDF, só fotos.
-        try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                val cv = ContentValues().apply {
-                    put(MediaStore.MediaColumns.DISPLAY_NAME, nomeArquivo)
-                    put(MediaStore.MediaColumns.MIME_TYPE, "image/jpeg")
-                    put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/PhotoID_RT")
-                }
-                val uri: Uri = contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, cv) ?: return
-                contentResolver.openOutputStream(uri)?.use { saida ->
-                    foto.inputStream().use { it.copyTo(saida) }
-                }
-            }
-        } catch (_: Exception) {}
+        try { com.radioterapia.ai.util.GaleriaFotos.salvar(this, foto, nomeArquivo) }
+        catch (_: Exception) {}
     }
 
     /**
@@ -1696,33 +1914,216 @@ class AddPhotoInTreatmentActivity : com.radioterapia.ai.BaseActivity() {
      * E só na pasta resolvida ([resolverPastaAlvo]): a ficha apagada aqui é a
      * do paciente desta tela, nunca a de uma homônima.
      */
-    private fun salvarPdfNaPastaPaciente(pdf: File, nomePdf: String, alvo: PastaAlvo) {
-        try {
-            when (alvo) {
-                is PastaAlvo.Documento -> {
-                    val pastaPac = alvo.pasta
-                    pastaPac.listFiles()
-                        .filter { NomeArquivo.ehFichaDaSimulacao(it.name ?: "", numeroSimulacao) }
-                        .forEach { it.delete() }
-                    val doc = pastaPac.createFile("application/pdf", nomePdf) ?: return
-                    contentResolver.openOutputStream(doc.uri)?.use { saida ->
-                        pdf.inputStream().use { it.copyTo(saida) }
-                    }
+    private fun salvarPdfNaPastaPaciente(pdf: File, nomePdf: String, alvo: PastaAlvo): String {
+        var nomeSalvo = nomePdf
+        when (alvo) {
+            is PastaAlvo.Documento -> {
+                val pastaPac = alvo.pasta
+                val conteudo = pastaPac.listFiles()
+                val anteriores = conteudo
+                    .filter { NomeArquivo.ehFichaDaSimulacao(it.name ?: "", numeroSimulacao) }
+                val existentes = conteudo.mapNotNull { it.name }.toSet()
+                if (nomeSalvo in existentes) {
+                    val agora = System.currentTimeMillis()
+                    var contador = NomeArquivo.proximoContador(existentes.toList(), numeroSimulacao, NomeArquivo.Tipo.FICHA)
+                    do { nomeSalvo = nomeFichaGuardada(agora, contador++) } while (nomeSalvo in existentes)
                 }
-                is PastaAlvo.Arquivo -> {
-                    val pastaPac = alvo.pasta
-                    pastaPac.listFiles { _, n -> NomeArquivo.ehFichaDaSimulacao(n, numeroSimulacao) }
-                        ?.forEach { it.delete() }
-                    pdf.copyTo(File(pastaPac, nomePdf), overwrite = true)
+                val doc = pastaPac.createFile("application/pdf", nomeSalvo)
+                    ?: throw java.io.IOException(getString(R.string.storage_path_error))
+                try {
+                    if (doc.name != nomeSalvo || anteriores.any { it.uri == doc.uri })
+                        throw java.io.IOException(getString(R.string.storage_path_error))
+                    gravarDocumentoVerificado(pdf, doc)
+                } catch (e: Exception) {
+                    if (anteriores.none { it.uri == doc.uri }) doc.delete()
+                    throw e
                 }
-                else -> return
+                anteriores.filter { it.uri != doc.uri }.forEach { it.delete() }
             }
-        } catch (_: Exception) {}
+            is PastaAlvo.Arquivo -> {
+                val pastaPac = alvo.pasta
+                val destino = File(pastaPac, nomePdf)
+                copiarAtomico(pdf, destino)
+                pastaPac.listFiles { _, n -> NomeArquivo.ehFichaDaSimulacao(n, numeroSimulacao) }
+                    ?.filter { it.absolutePath != destino.absolutePath }
+                    ?.forEach { it.delete() }
+            }
+            else -> throw java.io.IOException(getString(R.string.storage_path_error))
+        }
+        try { com.radioterapia.ai.sync.SyncWorker.aoSalvarFoto(this) } catch (_: Exception) {}
+        return nomeSalvo
+    }
+
+    /** Gravação interrompida restaura a versão anterior, antes de remover qualquer PDF. */
+    private fun copiarAtomico(origem: File, destino: File) {
+        val arquivo = android.util.AtomicFile(destino)
+        val saida = arquivo.startWrite()
+        try {
+            origem.inputStream().use { it.copyTo(saida) }
+            arquivo.finishWrite(saida)
+        } catch (e: Exception) {
+            arquivo.failWrite(saida)
+            throw e
+        }
+    }
+
+    /** Nunca transforma uma simulação só do servidor num conjunto local parcial. */
+    private fun materializarSnapshotRemoto(snapshot: TreatmentPhotoFetcher.Simulacao, alvo: PastaAlvo) {
+        if (snapshot.origem != TreatmentPhotoFetcher.Origem.SERVIDOR) {
+            if (materializacaoPendente()) throw java.io.IOException(getString(R.string.ap_pasta_incerta))
+            return
+        }
+        if (snapshot.numeroSimulacao != numeroSimulacao || snapshot.nomePastaCompleto != nomePastaServidor ||
+            snapshot.fotos.any { !RegrasMaterializacaoEdicao.nomeFotoValido(it, numeroSimulacao) })
+            throw java.io.IOException(getString(R.string.ap_pasta_incerta))
+        val fotos = snapshot.fotos.distinctBy { it.nomeOriginal }
+        if (fotos.size != snapshot.fotos.size) throw java.io.IOException(getString(R.string.ap_pasta_incerta))
+        // Confere todas as fontes ANTES da primeira cópia. O indicador persiste
+        // para reabrir o snapshot remoto se houver interrupção no meio do lote.
+        val fontes = fotos.map { foto ->
+            if (!foto.arquivoLocal.isFile || foto.arquivoLocal.length() == 0L)
+                throw java.io.IOException(getString(R.string.storage_path_error))
+            Triple(foto.nomeOriginal, foto.arquivoLocal, foto.arquivoLocal.inputStream().use(::hashConteudo))
+        }
+        marcarMaterializacao(true)
+        val arquivosCriados = mutableListOf<File>()
+        val documentosCriados = mutableListOf<androidx.documentfile.provider.DocumentFile>()
+        try {
+            fontes.forEach { (nome, fonte, esperado) ->
+                val gravado = when (alvo) {
+                    is PastaAlvo.Arquivo -> {
+                        val destino = File(alvo.pasta, nome)
+                        if (!destino.exists()) {
+                            arquivosCriados.add(destino)
+                            copiarAtomico(fonte, destino)
+                        }
+                        destino.inputStream().use(::hashConteudo)
+                    }
+                    is PastaAlvo.Documento -> {
+                        var doc = alvo.pasta.findFile(nome)
+                        if (doc == null) {
+                            doc = alvo.pasta.createFile("image/jpeg", nome)
+                                ?: throw java.io.IOException(getString(R.string.storage_path_error))
+                            documentosCriados.add(doc)
+                            if (doc.name != nome) throw java.io.IOException(getString(R.string.storage_path_error))
+                            gravarDocumentoVerificado(fonte, doc)
+                        }
+                        val entrada = contentResolver.openInputStream(doc.uri)
+                            ?: throw java.io.IOException(getString(R.string.storage_path_error))
+                        entrada.use(::hashConteudo)
+                    }
+                    else -> throw java.io.IOException(getString(R.string.ap_pasta_incerta))
+                }
+                if (!java.security.MessageDigest.isEqual(esperado, gravado))
+                    throw java.io.IOException(getString(R.string.storage_path_error))
+            }
+            val chaveAnterior = chaveFichaPendente()
+            com.radioterapia.ai.util.EdicaoFotosLocais.vincularOrigem(this,
+                snapshot.nomePastaCompleto, alvo.nome ?: throw java.io.IOException(getString(R.string.ap_pasta_incerta)),
+                numeroSimulacao)
+            migrarEstadoParaPastaMaterializada(chaveAnterior)
+            marcarMaterializacao(false)
+        } catch (e: Exception) {
+            // Só as cópias criadas por esta tentativa; arquivo preexistente e
+            // backup remoto permanecem intactos. O rolo ainda não foi tocado.
+            try { marcarMaterializacao(true) } catch (_: Exception) {}
+            arquivosCriados.forEach { it.delete() }
+            documentosCriados.forEach { it.delete() }
+            throw e
+        }
+    }
+
+    private fun documentosOriginais(pasta: androidx.documentfile.provider.DocumentFile, nome: String) =
+        NomeArquivo.candidatosOriginal(nome).mapNotNull { pasta.findFile(it) }
+            .filter { it.isFile }.distinctBy { it.uri }
+
+    private fun copiarDocumentoParaArquivo(doc: androidx.documentfile.provider.DocumentFile, destino: File) {
+        val entrada = contentResolver.openInputStream(doc.uri)
+            ?: throw java.io.IOException(getString(R.string.storage_path_error))
+        entrada.use { origem -> destino.outputStream().use { origem.copyTo(it) } }
+        if (destino.length() == 0L) throw java.io.IOException(getString(R.string.storage_path_error))
+    }
+
+    private fun hashConteudo(entrada: java.io.InputStream): ByteArray {
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+        val buffer = ByteArray(8192)
+        while (true) {
+            val lidos = entrada.read(buffer)
+            if (lidos < 0) break
+            if (lidos > 0) digest.update(buffer, 0, lidos)
+        }
+        return digest.digest()
+    }
+
+    /** Confere os bytes efetivamente relidos do provedor antes de considerar salvo. */
+    private fun gravarDocumentoVerificado(origem: File, doc: androidx.documentfile.provider.DocumentFile) {
+        val saida = contentResolver.openOutputStream(doc.uri, "wt")
+            ?: throw java.io.IOException(getString(R.string.storage_path_error))
+        saida.use { out -> origem.inputStream().use { it.copyTo(out) } }
+        val esperado = origem.inputStream().use(::hashConteudo)
+        val entrada = contentResolver.openInputStream(doc.uri)
+            ?: throw java.io.IOException(getString(R.string.storage_path_error))
+        val gravado = entrada.use(::hashConteudo)
+        if (!java.security.MessageDigest.isEqual(esperado, gravado))
+            throw java.io.IOException(getString(R.string.storage_path_error))
+    }
+
+    private fun substituirDocumento(pasta: androidx.documentfile.provider.DocumentFile, nome: String, novo: File) {
+        val documento = pasta.findFile(nome)
+            ?: throw java.io.IOException(getString(R.string.storage_path_error))
+        val backup = File.createTempFile("backup_edicao_", ".jpg", cacheDir)
+        copiarDocumentoParaArquivo(documento, backup)
+        try {
+            gravarDocumentoVerificado(novo, documento)
+            backup.delete()
+        } catch (e: Exception) {
+            // Só elimina a cópia de segurança depois de comprovar a restauração.
+            try { gravarDocumentoVerificado(backup, documento); backup.delete() }
+            catch (_: Exception) {
+                auditLogger.registrar(AuditLogger.Tipo.EDIT, "Falha ao restaurar foto SAF; copia de seguranca preservada",
+                    mapOf("arquivo" to nome, "backup" to backup.name, "simulacao" to numeroSimulacao))
+            }
+            throw e
+        }
+    }
+
+    /** Arquiva foto e pares na origem SAF. Todas as cópias são verificadas antes de apagar. */
+    private fun arquivarDocumento(pasta: androidx.documentfile.provider.DocumentFile, arq: File): Boolean {
+        val principal = pasta.findFile(arq.name) ?: return false
+        val originais = documentosOriginais(pasta, arq.name)
+        val arquivo = pasta.findFile(FotosArquivadas.PASTA)?.takeIf { it.isDirectory }
+            ?: pasta.createDirectory(FotosArquivadas.PASTA) ?: return false
+        val copias = mutableListOf<androidx.documentfile.provider.DocumentFile>()
+        val carimbo = System.currentTimeMillis()
+        try {
+            (listOf(principal) + originais).forEach { fonte ->
+                val nome = fonte.name ?: throw java.io.IOException(getString(R.string.storage_path_error))
+                val base = File(nome).nameWithoutExtension
+                val sufixo = base.removePrefix(arq.nameWithoutExtension)
+                val nomeArquivo = "${arq.nameWithoutExtension}_ARQ$carimbo$sufixo.${File(nome).extension.ifBlank { "jpg" }}"
+                val copia = arquivo.createFile("image/jpeg", nomeArquivo)
+                    ?: throw java.io.IOException(getString(R.string.storage_path_error))
+                copias.add(copia)
+                val tmp = File.createTempFile("arquivar_saf_", ".jpg", cacheDir)
+                try {
+                    copiarDocumentoParaArquivo(fonte, tmp)
+                    gravarDocumentoVerificado(tmp, copia)
+                } finally { tmp.delete() }
+            }
+        } catch (_: Exception) {
+            // Nenhuma origem foi removida; só desfaz cópias desta tentativa.
+            copias.forEach { it.delete() }
+            return false
+        }
+        if (!principal.delete()) return false
+        originais.forEach { it.delete() }
+        arq.delete()
+        return true
     }
 
     /** Nome da ficha GUARDADA (pasta do paciente e servidor): com iniciais. */
-    private fun nomeFichaGuardada(instante: Long): String =
-        NomeArquivo.montar(nomePaciente, NomeArquivo.Tipo.FICHA, numeroSimulacao, instante, 1, "pdf")
+    private fun nomeFichaGuardada(instante: Long, contador: Int = 1): String =
+        NomeArquivo.montar(nomePaciente, NomeArquivo.Tipo.FICHA, numeroSimulacao, instante, contador, "pdf")
 
     /**
      * Nome da ficha ENTREGUE (cache, impressão, pen-drive, leitor de PDF): com
@@ -1894,7 +2295,7 @@ class AddPhotoInTreatmentActivity : com.radioterapia.ai.BaseActivity() {
      * foto está noutra pasta de paciente que não a resolvida. Só disco:
      * chamar fora da thread principal.
      */
-    private fun podeAlterarFotoSalva(arq: File): Boolean = when (val alvo = resolverPastaAlvo(criar = false)) {
+    private fun podeAlterarFotoSalva(arq: File, alvo: PastaAlvo): Boolean = when (alvo) {
         is PastaAlvo.Recusada -> false
         is PastaAlvo.Arquivo -> {
             val pai = arq.parentFile
@@ -1903,7 +2304,9 @@ class AddPhotoInTreatmentActivity : com.radioterapia.ai.BaseActivity() {
             pai == null || pai.parentFile?.absolutePath != alvo.pasta.parentFile?.absolutePath ||
                 pai.absolutePath == alvo.pasta.absolutePath
         }
-        else -> true
+        is PastaAlvo.Documento -> alvo.pasta.findFile(arq.name)?.isFile == true &&
+            NomeArquivo.numeroSimulacao(arq.name) == numeroSimulacao && !NomeArquivo.ehOriginal(arq.name)
+        else -> false
     }
 
     private var avisouPastaIncerta = false
@@ -1936,9 +2339,31 @@ class AddPhotoInTreatmentActivity : com.radioterapia.ai.BaseActivity() {
         const val EXTRA_PRONTUARIO = "prontuario"
         const val EXTRA_PASTA = "pasta"
         const val EXTRA_NUM_SIMULACAO = "num_sim"
+        const val EXTRA_EDITAR_FOTOS = "editar_fotos"
         private const val REQUEST_PERM = 11
         private val REQUIRED_PERMISSIONS = arrayOf(Manifest.permission.CAMERA)
         /** Quebras de linha aceitas na observacao: 3 quebras = 4 linhas. */
         private const val MAX_QUEBRAS_OBS = 3
+    }
+}
+
+/** Validação pura: o número da pasta legada não autoriza renomear imagens ambiguamente. */
+internal object RegrasMaterializacaoEdicao {
+    fun nomeFotoValido(foto: TreatmentPhotoFetcher.FotoInfo, numeroSimulacao: Int): Boolean {
+        val nome = foto.nomeOriginal
+        if (nome.isBlank() || nome != File(nome).name || nome.contains('\\') || nome.startsWith('.') ||
+            nome != foto.arquivoLocal.name ||
+            (!nome.endsWith(".jpg", true) && !nome.endsWith(".jpeg", true))) return false
+        val analise = NomeArquivo.analisar(nome)
+        if (analise.original || analise.arquivada || analise.numeroSimulacao != numeroSimulacao) return false
+        val tipo = when (foto.tipo) {
+            TreatmentPhotoFetcher.TipoFoto.ROSTO -> NomeArquivo.Tipo.ROSTO
+            TreatmentPhotoFetcher.TipoFoto.ETIQUETA -> NomeArquivo.Tipo.ETIQUETA
+            TreatmentPhotoFetcher.TipoFoto.POSICIONAMENTO -> NomeArquivo.Tipo.POSICIONAMENTO
+            TreatmentPhotoFetcher.TipoFoto.ACESSORIOS -> NomeArquivo.Tipo.ACESSORIOS
+            TreatmentPhotoFetcher.TipoFoto.DOCUMENTO -> NomeArquivo.Tipo.IMPRESSO
+            else -> return false
+        }
+        return analise.tipo == tipo
     }
 }

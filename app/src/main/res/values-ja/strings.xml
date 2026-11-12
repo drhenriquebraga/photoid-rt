@@ -1023,4 +1023,18 @@
     <string name="prot_inicio_restaurar">既定の位置に戻す</string>
     <string name="pdf_ficha_sem_paginas">印刷するページがありません。</string>
     <string name="err_prot_save">このシミュレーションのプロトコルを保存できませんでした。</string>
+
+    <!-- Edição direta das fotos de uma simulação concluída. -->
+    <string name="photo_edit_open">写真を編集</string>
+    <string name="photo_edit_simulation_data">シミュレーション情報</string>
+    <string name="photo_edit_crop">切り抜き / 回転</string>
+    <string name="photo_edit_archive">アーカイブ</string>
+    <string name="photo_editor_hint">編集する写真を選択してください。変更するとポジショニングシートが更新されます。</string>
+    <string name="photo_edit_saved">変更を保存し、ポジショニングシートを更新しました。</string>
+    <string name="photo_edit_pdf_pending">変更は保存されましたが、ポジショニングシートの更新が必要です。「シートを更新」をタップして再試行してください。</string>
+    <string name="photo_edit_retry_pdf">シートを更新</string>
+    <string name="photo_roll_save_failed">未保存の写真：%1$d 枚。再試行できるよう、ここに保持されています。</string>
+    <string name="photo_save_new">写真を保存（%1$d）</string>
+    <string name="photo_editor_selected">%1$s · %2$d / %3$d</string>
+    <string name="photo_edit_failed">写真を編集できませんでした。再試行してください。</string>
 </resources>

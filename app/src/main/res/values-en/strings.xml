@@ -1096,4 +1096,18 @@ Open each destination and type the password once on this tablet. They switch on 
     <string name="prot_inicio_restaurar">Restore default</string>
     <string name="pdf_ficha_sem_paginas">There are no pages to print.</string>
     <string name="err_prot_save">Could not save the protocol for this simulation.</string>
+
+    <!-- Edição direta das fotos de uma simulação concluída. -->
+    <string name="photo_edit_open">Edit photos</string>
+    <string name="photo_edit_simulation_data">Simulation details</string>
+    <string name="photo_edit_crop">Crop / rotate</string>
+    <string name="photo_edit_archive">Archive</string>
+    <string name="photo_editor_hint">Select a photo to edit. Changes update the positioning sheet.</string>
+    <string name="photo_edit_saved">Changes saved. Positioning sheet updated.</string>
+    <string name="photo_edit_pdf_pending">The change was saved, but the positioning sheet needs updating. Tap Update sheet to try again.</string>
+    <string name="photo_edit_retry_pdf">Update sheet</string>
+    <string name="photo_roll_save_failed">Unsaved photos: %1$d. They are still here so you can try again.</string>
+    <string name="photo_save_new">Save photos (%1$d)</string>
+    <string name="photo_editor_selected">%1$s · %2$d of %3$d</string>
+    <string name="photo_edit_failed">Could not edit the photo. Try again.</string>
 </resources>

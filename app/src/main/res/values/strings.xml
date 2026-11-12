@@ -1169,4 +1169,18 @@ Abra cada destino e digite a senha uma vez neste tablet. Eles ligam sozinhos dep
     <string name="prot_inicio_restaurar">Restaurar padrão</string>
     <string name="pdf_ficha_sem_paginas">A ficha não tem páginas para imprimir.</string>
     <string name="err_prot_save">Falha ao gravar o protocolo desta simulação.</string>
+
+    <!-- Edição direta das fotos de uma simulação concluída. -->
+    <string name="photo_edit_open">Editar fotos</string>
+    <string name="photo_edit_simulation_data">Dados da simulação</string>
+    <string name="photo_edit_crop">Recortar / girar</string>
+    <string name="photo_edit_archive">Arquivar</string>
+    <string name="photo_editor_hint">Selecione uma foto para editar. As alterações atualizam a ficha.</string>
+    <string name="photo_edit_saved">Alterações salvas. Ficha atualizada.</string>
+    <string name="photo_edit_pdf_pending">A alteração foi salva, mas a ficha precisa ser atualizada. Toque em Atualizar ficha para tentar de novo.</string>
+    <string name="photo_edit_retry_pdf">Atualizar ficha</string>
+    <string name="photo_roll_save_failed">Fotos não salvas: %1$d. Elas continuam aqui para tentar de novo.</string>
+    <string name="photo_save_new">Salvar fotos (%1$d)</string>
+    <string name="photo_editor_selected">%1$s · %2$d de %3$d</string>
+    <string name="photo_edit_failed">Não foi possível editar a foto. Tente novamente.</string>
 </resources>

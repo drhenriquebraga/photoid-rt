@@ -64,7 +64,10 @@ object StorageLocal {
         else File(context.getExternalFilesDir(null) ?: context.filesDir, "PhotoID_RT")
     }
 
-    fun photos(context: Context): File = File(base(context), "PHOTOS").apply { mkdirs() }
+    fun photos(context: Context): File = File(base(context), "PHOTOS").apply {
+        mkdirs()
+        GaleriaFotos.protegerAcervo(context, this)
+    }
     fun database(context: Context): File = File(base(context), "DATABASE").apply { mkdirs() }
 
     /** Caminho legível para mostrar ao usuário. Quando o padrão está em uso,

@@ -1023,4 +1023,18 @@ Ouvrez chaque destination et saisissez le mot de passe une fois sur cette tablet
     <string name="prot_inicio_restaurar">Rétablir la position par défaut</string>
     <string name="pdf_ficha_sem_paginas">La fiche ne contient aucune page à imprimer.</string>
     <string name="err_prot_save">Impossible d’enregistrer le protocole de cette simulation.</string>
+
+    <!-- Edição direta das fotos de uma simulação concluída. -->
+    <string name="photo_edit_open">Modifier les photos</string>
+    <string name="photo_edit_simulation_data">Données de simulation</string>
+    <string name="photo_edit_crop">Recadrer / pivoter</string>
+    <string name="photo_edit_archive">Archiver</string>
+    <string name="photo_editor_hint">Sélectionnez une photo à modifier. Les modifications mettent la fiche à jour.</string>
+    <string name="photo_edit_saved">Modifications enregistrées. Fiche mise à jour.</string>
+    <string name="photo_edit_pdf_pending">La modification est enregistrée, mais la fiche doit être mise à jour. Appuyez sur Mettre à jour la fiche pour réessayer.</string>
+    <string name="photo_edit_retry_pdf">Mettre à jour la fiche</string>
+    <string name="photo_roll_save_failed">Photos non enregistrées : %1$d. Elles restent ici pour réessayer.</string>
+    <string name="photo_save_new">Enregistrer les photos (%1$d)</string>
+    <string name="photo_editor_selected">%1$s · %2$d sur %3$d</string>
+    <string name="photo_edit_failed">Impossible de modifier la photo. Réessayez.</string>
 </resources>

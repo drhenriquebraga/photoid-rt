@@ -62,7 +62,7 @@
         <TextView
             android:id="@+id/popAddFotos"
             style="@style/PopupItem"
-            android:text="@string/popup_fotos_longo" />
+            android:text="@string/photo_edit_open" />
 
         <View style="@style/PopupDivisor" />
 

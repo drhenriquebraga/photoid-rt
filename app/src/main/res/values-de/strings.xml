@@ -1023,4 +1023,18 @@
     <string name="prot_inicio_restaurar">Standardposition wiederherstellen</string>
     <string name="pdf_ficha_sem_paginas">Das Dokument enthält keine Seiten zum Drucken.</string>
     <string name="err_prot_save">Das Protokoll dieser Simulation konnte nicht gespeichert werden.</string>
+
+    <!-- Edição direta das fotos de uma simulação concluída. -->
+    <string name="photo_edit_open">Fotos bearbeiten</string>
+    <string name="photo_edit_simulation_data">Simulationsdaten</string>
+    <string name="photo_edit_crop">Zuschneiden / drehen</string>
+    <string name="photo_edit_archive">Archivieren</string>
+    <string name="photo_editor_hint">Wählen Sie ein Foto zum Bearbeiten. Änderungen aktualisieren das Lagerungsblatt.</string>
+    <string name="photo_edit_saved">Änderungen gespeichert. Lagerungsblatt aktualisiert.</string>
+    <string name="photo_edit_pdf_pending">Die Änderung wurde gespeichert, aber das Lagerungsblatt muss aktualisiert werden. Tippen Sie zum erneuten Versuch auf Blatt aktualisieren.</string>
+    <string name="photo_edit_retry_pdf">Blatt aktualisieren</string>
+    <string name="photo_roll_save_failed">Nicht gespeicherte Fotos: %1$d. Sie bleiben hier für einen erneuten Versuch.</string>
+    <string name="photo_save_new">Fotos speichern (%1$d)</string>
+    <string name="photo_editor_selected">%1$s · %2$d von %3$d</string>
+    <string name="photo_edit_failed">Das Foto konnte nicht bearbeitet werden. Versuchen Sie es erneut.</string>
 </resources>

@@ -37,10 +37,20 @@ import java.util.Locale
 /** Measures production camera views and dispatches touches using synthetic photos only. */
 class CameraMiniaturasInstrumentation : Instrumentation() {
     private var cameraFlow = false
+    private var editFlow = false
+    private var galleryFlow = false
+    private var safFlow = false
+    private var finalizationFailureFlow = false
+    private var remoteSnapshotFlow = false
 
     override fun onCreate(arguments: Bundle?) {
         super.onCreate(arguments)
         cameraFlow = arguments?.getString("cameraFlow") == "true"
+        editFlow = arguments?.getString("editFlow") == "true"
+        galleryFlow = arguments?.getString("galleryFlow") == "true"
+        safFlow = arguments?.getString("safFlow") == "true"
+        finalizationFailureFlow = arguments?.getString("finalizationFailureFlow") == "true"
+        remoteSnapshotFlow = arguments?.getString("remoteSnapshotFlow") == "true"
         start()
     }
 
@@ -71,6 +81,23 @@ class CameraMiniaturasInstrumentation : Instrumentation() {
             result.putInt("layout_cases", cases)
             result.putString("miniaturas", "Full thumbnail visibility and touch delivery, category access, empty strip, hint and legacy negative control verified")
             if (cameraFlow) result.putString("camera_flow", verifyCameraFlow(photo))
+            if (editFlow) result.putString("edit_flow", EdicaoFotosConcluidasRegression(this).run())
+            if (safFlow) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    result.putString("saf_flow", EdicaoFotosConcluidasRegression(this, useSaf = true).run())
+                } else error("safFlow requires Android 8 or later")
+            }
+            if (galleryFlow) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    result.putString("gallery_flow", GaleriaFotosInstrumentation.verificar(targetContext))
+                } else error("galleryFlow requires Android 10 or later")
+            }
+            if (finalizationFailureFlow) {
+                result.putString("finalization_failure_flow", FinalizacaoFalhaInstrumentation.verificar(this))
+            }
+            if (remoteSnapshotFlow) {
+                result.putString("remote_snapshot_flow", SnapshotRemotoInstrumentation.verificar(this))
+            }
             Activity.RESULT_OK
         } catch (error: Throwable) {
             result.putString("error", Log.getStackTraceString(error))

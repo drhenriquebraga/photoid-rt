@@ -1023,4 +1023,18 @@
     <string name="prot_inicio_restaurar">기본 위치로 복원</string>
     <string name="pdf_ficha_sem_paginas">인쇄할 페이지가 없습니다.</string>
     <string name="err_prot_save">이 시뮬레이션의 프로토콜을 저장할 수 없습니다.</string>
+
+    <!-- Edição direta das fotos de uma simulação concluída. -->
+    <string name="photo_edit_open">사진 편집</string>
+    <string name="photo_edit_simulation_data">모의치료 정보</string>
+    <string name="photo_edit_crop">자르기 / 회전</string>
+    <string name="photo_edit_archive">보관</string>
+    <string name="photo_editor_hint">편집할 사진을 선택하세요. 변경하면 자세 기록지가 업데이트됩니다.</string>
+    <string name="photo_edit_saved">변경 사항을 저장하고 자세 기록지를 업데이트했습니다.</string>
+    <string name="photo_edit_pdf_pending">변경 사항은 저장되었지만 자세 기록지를 업데이트해야 합니다. 기록지 업데이트를 눌러 다시 시도하세요.</string>
+    <string name="photo_edit_retry_pdf">기록지 업데이트</string>
+    <string name="photo_roll_save_failed">저장하지 못한 사진: %1$d장. 다시 시도할 수 있도록 여기에 보관됩니다.</string>
+    <string name="photo_save_new">사진 저장 (%1$d)</string>
+    <string name="photo_editor_selected">%1$s · %2$d / %3$d</string>
+    <string name="photo_edit_failed">사진을 편집하지 못했습니다. 다시 시도하세요.</string>
 </resources>

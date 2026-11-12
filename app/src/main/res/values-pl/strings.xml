@@ -1023,4 +1023,18 @@ Otwórz każde miejsce docelowe i wpisz hasło raz na tym tablecie. Potem włąc
     <string name="prot_inicio_restaurar">Przywróć domyślne położenie</string>
     <string name="pdf_ficha_sem_paginas">Karta nie zawiera stron do wydrukowania.</string>
     <string name="err_prot_save">Nie udało się zapisać protokołu tej symulacji.</string>
+
+    <!-- Edição direta das fotos de uma simulação concluída. -->
+    <string name="photo_edit_open">Edytuj zdjęcia</string>
+    <string name="photo_edit_simulation_data">Dane symulacji</string>
+    <string name="photo_edit_crop">Przytnij / obróć</string>
+    <string name="photo_edit_archive">Archiwizuj</string>
+    <string name="photo_editor_hint">Wybierz zdjęcie do edycji. Zmiany aktualizują kartę.</string>
+    <string name="photo_edit_saved">Zapisano zmiany. Karta została zaktualizowana.</string>
+    <string name="photo_edit_pdf_pending">Zmiana została zapisana, ale karta wymaga aktualizacji. Dotknij Aktualizuj kartę, aby spróbować ponownie.</string>
+    <string name="photo_edit_retry_pdf">Aktualizuj kartę</string>
+    <string name="photo_roll_save_failed">Niezapisane zdjęcia: %1$d. Pozostają tutaj, aby można było spróbować ponownie.</string>
+    <string name="photo_save_new">Zapisz zdjęcia (%1$d)</string>
+    <string name="photo_editor_selected">%1$s · %2$d z %3$d</string>
+    <string name="photo_edit_failed">Nie można edytować zdjęcia. Spróbuj ponownie.</string>
 </resources>

@@ -47,6 +47,7 @@ class SessionManager(context: Context) {
 
         /** Chave da meta com os arquivos que a reconstrução trouxe da pasta. */
         private const val CHAVE_RECONSTRUIDOS = "edit_reconstruidos"
+        private const val CHAVE_NOMES_ORIGEM = "edit_nomes_origem"
 
         /** Pasta das pastas de paciente, dentro da base (ver StorageLocal.photos). */
         private const val PASTA_PHOTOS = "PHOTOS"
@@ -265,8 +266,8 @@ class SessionManager(context: Context) {
      * Reconstrução da sessão a partir da pasta do paciente: a foto e, quando
      * existe, o quadro cheio (`_ORIGINAL`) que a acompanha.
      *
-     * A regravação em modo edição grava a sessão inteira com nomes novos e
-     * depois tira da pasta o que foi trazido para cá. O quadro cheio que não
+     * A regravação em modo edição conserva nomes de origem validada. Nomes
+     * novos só substituem os antigos depois da cópia. O quadro cheio que não
      * viesse junto seria gravado de volta só se estivesse na sessão — por isso
      * ele é copiado aqui, e registrado em [reconstruidos] apenas quando a cópia
      * deu certo. Quadro cheio que falhou fica na pasta.
@@ -277,6 +278,18 @@ class SessionManager(context: Context) {
      */
     fun adicionarDaPasta(origem: File, categoria: Category): File? {
         val daSessao = adicionarCopiando(origem, categoria) ?: return null
+        // Só a pasta clínica exata em edição prova a identidade da origem.
+        // Cache/SAF/arquivadas não ganham permissão de sobrescrever por nome.
+        if (ehDaPastaEditada(origem, editandoNomePasta)) {
+            val nomes = meta.optJSONObject(CHAVE_NOMES_ORIGEM)
+                ?: JSONObject().also { meta.put(CHAVE_NOMES_ORIGEM, it) }
+            nomes.put(daSessao.name, JSONObject().apply {
+                put("nome", origem.name)
+                put("pasta", editandoNomePasta)
+                put("sim", editandoNumSim)
+            })
+            salvarMeta()
+        }
         val original = com.radioterapia.ai.util.NomeArquivo.originalDe(origem) ?: return daSessao
         val destino = File(baseDir, daSessao.nameWithoutExtension + SUFIXO_ORIGINAL)
         try {
@@ -286,6 +299,14 @@ class SessionManager(context: Context) {
             destino.delete()
         }
         return daSessao
+    }
+
+    /** Identidade estável da foto reconstruída; novo recorte conserva o nome. */
+    fun nomeDeOrigem(arquivo: File): String? {
+        val origem = meta.optJSONObject(CHAVE_NOMES_ORIGEM)?.optJSONObject(arquivo.name) ?: return null
+        if (editandoNomePasta.isBlank() || origem.optString("pasta") != editandoNomePasta ||
+            origem.optInt("sim") != editandoNumSim) return null
+        return origem.optString("nome").takeIf { it.isNotBlank() }
     }
 
     /**
@@ -360,6 +381,8 @@ class SessionManager(context: Context) {
             temp.copyTo(destino, overwrite = true)
             temp.delete()
         }
+        // Categoria substituída é uma FOTO NOVA, não uma edição do recorte.
+        meta.optJSONObject(CHAVE_NOMES_ORIGEM)?.remove(destino.name)
         _fotos.add(FotoCategorizada(destino, categoria, timestamp))
         salvarFotos()
         return destino

@@ -142,9 +142,11 @@ class TreatmentPhotoFetcher(private val context: Context) {
     }
 
     suspend fun buscarSimulacoesLocais(nome: String, prontuario: String,
-                                      identidadeConfirmada: Boolean = false): List<Simulacao> {
+                                      identidadeConfirmada: Boolean = false,
+                                      incluirSemFotos: Boolean = false): List<Simulacao> {
         if (identidadeConfirmada && (nome.isBlank() || prontuario.isBlank())) return emptyList()
-        return buscarLocal(if (identidadeConfirmada) nome else normalizarNome(nome), prontuario, identidadeConfirmada)
+        return buscarLocal(if (identidadeConfirmada) nome else normalizarNome(nome), prontuario,
+            identidadeConfirmada, incluirSemFotos)
     }
 
     private fun buscarScansConfirmados(nome: String, prontuario: String): List<Simulacao> {
@@ -355,10 +357,11 @@ class TreatmentPhotoFetcher(private val context: Context) {
 
     /** Fallback: lê fotos da pasta Pictures local (se a simulação foi feita neste tablet). */
     private fun buscarLocal(nomeNorm: String, prontuario: String,
-                            identidadeConfirmada: Boolean = false): List<Simulacao> {
+                            identidadeConfirmada: Boolean = false,
+                            incluirSemFotos: Boolean = false): List<Simulacao> {
         // Se há pasta SAF configurada (fluxo novo, item local), varre por lá.
         if (config.pastaFotosUri.isNotBlank()) {
-            val saf = buscarLocalSaf(nomeNorm, prontuario, identidadeConfirmada)
+            val saf = buscarLocalSaf(nomeNorm, prontuario, identidadeConfirmada, incluirSemFotos)
             if (saf.isNotEmpty()) return saf
             // se nada na SAF, ainda tenta os caminhos abaixo
         }
@@ -380,7 +383,7 @@ class TreatmentPhotoFetcher(private val context: Context) {
                     (name.endsWith(".jpg", true) || name.endsWith(".jpeg", true)) &&
                         !ehOriginal(name)
                 }?.filter { !identidadeConfirmada || arquivoLocalRegular(it) }.orEmpty()
-                if (arquivos.isEmpty() && !identidadeConfirmada) return@flatMap emptyList<Simulacao>()
+                if (arquivos.isEmpty() && !identidadeConfirmada && !incluirSemFotos) return@flatMap emptyList<Simulacao>()
                 // SEPARA POR SIMULACAO. Antes tudo voltava como UMA simulacao
                 // de numero 1, e o efeito nao era so o seletor da tela do
                 // paciente nunca aparecer: o carrossel misturava as fotos da
@@ -396,7 +399,7 @@ class TreatmentPhotoFetcher(private val context: Context) {
                     if (identidadeConfirmada && it == 1) numPasta else it
                 }
                 val porSim = arquivos.groupBy(::numero)
-                val numeros = if (identidadeConfirmada) porSim.keys + pdfs.map(::numero) else porSim.keys
+                val numeros = if (identidadeConfirmada || incluirSemFotos) porSim.keys + pdfs.map(::numero) else porSim.keys
                 numeros.map { numSim ->
                         val doGrupo = porSim[numSim].orEmpty()
                         val fotos = doGrupo.map { arq ->
@@ -463,7 +466,7 @@ class TreatmentPhotoFetcher(private val context: Context) {
                 origem = Origem.LOCAL_TABLET,
                 arquivoPdfLocal = pdfLocal
             )
-        }.filter { it.fotos.isNotEmpty() }
+        }.filter { it.fotos.isNotEmpty() || (incluirSemFotos && it.arquivoPdfLocal != null) }
          .sortedByDescending { it.timestampPrincipal }
     }
 
@@ -480,7 +483,8 @@ class TreatmentPhotoFetcher(private val context: Context) {
      * As pastas lidas são as da regra de escolha ([escolherPastasPaciente]):
      * com prontuário, a pasta de uma homônima de outro prontuário não entra.
      */
-    private fun buscarLocalSaf(nomeNorm: String, prontuario: String, identidadeConfirmada: Boolean): List<Simulacao> {
+    private fun buscarLocalSaf(nomeNorm: String, prontuario: String, identidadeConfirmada: Boolean,
+                              incluirSemFotos: Boolean = false): List<Simulacao> {
         return try {
             val base = androidx.documentfile.provider.DocumentFile.fromTreeUri(
                 context, android.net.Uri.parse(config.pastaFotosUri)) ?: return emptyList()
@@ -524,7 +528,7 @@ class TreatmentPhotoFetcher(private val context: Context) {
                     if (identidadeConfirmada && it == 1) numPasta else it
                 }
                 val porSim = fotos.groupBy { numero(it.nomeOriginal) }
-                val numeros = if (identidadeConfirmada) porSim.keys + pdfDocs.map { numero(it.name.orEmpty()) }
+                val numeros = if (identidadeConfirmada || incluirSemFotos) porSim.keys + pdfDocs.map { numero(it.name.orEmpty()) }
                               else porSim.keys
                 numeros.mapNotNull { numSim ->
                         val doGrupo = porSim[numSim].orEmpty()

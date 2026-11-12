@@ -1023,4 +1023,18 @@
     <string name="prot_inicio_restaurar">恢复默认位置</string>
     <string name="pdf_ficha_sem_paginas">记录表没有可打印的页面。</string>
     <string name="err_prot_save">无法保存此次模拟的流程。</string>
+
+    <!-- Edição direta das fotos de uma simulação concluída. -->
+    <string name="photo_edit_open">编辑照片</string>
+    <string name="photo_edit_simulation_data">模拟定位资料</string>
+    <string name="photo_edit_crop">裁剪 / 旋转</string>
+    <string name="photo_edit_archive">归档</string>
+    <string name="photo_editor_hint">选择要编辑的照片。更改将更新定位表。</string>
+    <string name="photo_edit_saved">更改已保存，定位表已更新。</string>
+    <string name="photo_edit_pdf_pending">更改已保存，但定位表仍需更新。请点按“更新定位表”重试。</string>
+    <string name="photo_edit_retry_pdf">更新定位表</string>
+    <string name="photo_roll_save_failed">未保存的照片：%1$d。照片仍保留在此处，可重试。</string>
+    <string name="photo_save_new">保存照片（%1$d）</string>
+    <string name="photo_editor_selected">%1$s · 第 %2$d 张，共 %3$d 张</string>
+    <string name="photo_edit_failed">无法编辑照片，请重试。</string>
 </resources>
