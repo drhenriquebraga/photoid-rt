@@ -1,6 +1,8 @@
 package com.radioterapia.ai.patient
 
 import android.content.Context
+import android.util.Log
+import com.radioterapia.ai.util.StorageLocal
 import org.json.JSONObject
 import java.io.File
 import java.text.Normalizer
@@ -14,9 +16,9 @@ import java.util.Locale
  * - Se o paciente volta meses/anos depois para reirradiação, é uma NOVA simulação.
  * - O cache conta quantas simulações o paciente já fez (1ª, 2ª = reirradiação, etc).
  */
-class PatientCache(context: Context) {
+class PatientCache internal constructor(private val arquivo: File) {
 
-    private val arquivo: File = File(context.filesDir, "pacientes_cache.json")
+    constructor(context: Context) : this(File(context.filesDir, "pacientes_cache.json"))
 
     /**
      * Versão do schema deste cache. Toda mudança estrutural (formato de chave,
@@ -26,8 +28,9 @@ class PatientCache(context: Context) {
      *
      *  1 → original: chave = NOME
      *  2 → E6: chave = "NOME | PRONTUARIO" (resolve homônimos)
+     *  3 → concilia a entrada legada recriada pela varredura de PHOTOS.
      */
-    private val SCHEMA_ATUAL = 2
+    private val SCHEMA_ATUAL = 3
     private val CHAVE_META = "__schema__"
 
     /**
@@ -41,10 +44,10 @@ class PatientCache(context: Context) {
         obj
     }
 
-    init { migrar(context) }
+    init { migrar() }
 
     /** Aplica os passos de migração pendentes, com backup por versão. */
-    private fun migrar(context: Context) {
+    private fun migrar() {
         // GUARDA: só abrir o app nunca grava por cima de um cadastro que não
         // pôde ser lido. Carimbar a versão aqui gravaria um arquivo só com o
         // schema no lugar do cadastro inteiro.
@@ -55,19 +58,49 @@ class PatientCache(context: Context) {
             if (versao >= SCHEMA_ATUAL) {
                 registrarVersao(); return
             }
-            // Backup do estado ANTES de qualquer alteração estrutural.
-            try {
-                if (arquivo.exists())
-                    arquivo.copyTo(File(arquivo.parentFile, "pacientes_cache.v$versao.bak"),
-                        overwrite = true)
-            } catch (_: Exception) { }
+            // A conciliação remove apenas aliases do JSON, nunca arquivos clínicos.
+            // Mesmo assim, sem backup confirmado nenhuma chave pode ser removida.
+            if (arquivo.exists() && !guardarBackupMigracao(versao)) return
 
-            // v1 → v2: nada a reescrever em massa. As chaves antigas (só NOME)
-            // continuam válidas e são convertidas para "NOME | PRONTUARIO" pela
-            // resolverChave() na primeira vez que o prontuário aparece. Migração
-            // preguiçosa evita reprocessar milhares de registros na abertura.
+            // v1/v2 → v3: entradas só com NOME e prontuário explícito usam a
+            // mesma identidade composta que o cadastro e a finalização.
+            val antes = chavesPacientes().size
+            reconciliarLegados()
             registrarVersao()
+            Log.i("PatientCache", "history_reconcile schema=$versao->$SCHEMA_ATUAL before=$antes after=${chavesPacientes().size}")
         } catch (_: Exception) { /* cache nunca deve impedir o app de abrir */ }
+    }
+
+    private fun guardarBackupMigracao(versao: Int): Boolean = try {
+        val original = File(arquivo.parentFile, "pacientes_cache.v$versao.bak")
+        // Diretório/erro nesse caminho exige intervenção: não contornar a falha.
+        if (original.exists() && !original.isFile) false else {
+            val backup = if (!original.exists()) original else File(arquivo.parentFile,
+                "pacientes_cache.v$versao.${java.util.UUID.randomUUID()}.bak")
+            arquivo.copyTo(backup, overwrite = false)
+            java.io.RandomAccessFile(backup, "rw").use { it.fd.sync() }
+            backup.readBytes().contentEquals(arquivo.readBytes())
+        }
+    } catch (_: Exception) {
+        Log.w("PatientCache", "history_reconcile deferred: backup unavailable")
+        false
+    }
+
+    /** Só NOME + prontuário explícito permitem conciliar; homônimos ficam separados. */
+    private fun reconciliarLegados() {
+        for (base in chavesPacientes().filter { !it.contains(" | ") }) {
+            val legado = dados.optJSONObject(base) ?: continue
+            val pront = legado.optString("prontuario", "").trim()
+            val codigo = pront.replace(Regex("[^A-Za-z0-9]"), "")
+            if (codigo.isBlank()) continue
+            val composta = "$base | $codigo"
+            if (!dados.has(composta)) {
+                dados.put(composta, legado)
+                dados.remove(base)
+            } else {
+                mesclarMesmaIdentidade(base, composta)
+            }
+        }
     }
 
     /** Chaves de PACIENTE (exclui a entrada de metadados do schema). */
@@ -480,7 +513,7 @@ class PatientCache(context: Context) {
             val sims = obj.optInt("simulacoes", obj.optInt("sessoes", 0))
             val ultMs = obj.optLong("ultima_simulacao", obj.optLong("ultima_sessao", 0))
             val ult = if (ultMs > 0) fmt.format(java.util.Date(ultMs)) else ""
-            val campos = listOf(chave, pront, nasc, sims.toString(), ult).map { escaparCsv(it) }
+            val campos = listOf(chave.substringBefore(" | "), pront, nasc, sims.toString(), ult).map { escaparCsv(it) }
             sb.append(campos.joinToString(";")).append("\r\n")
         }
         return sb.toString()
@@ -490,20 +523,57 @@ class PatientCache(context: Context) {
      *  (ex.: vindos do servidor pelo sincronizador). Nome/prontuário vêm do nome da pasta
      *  "NOME - PRONTUARIO"; data = arquivo mais recente. Retorna quantos foram adicionados. */
     fun sincronizarComPastas(context: Context): Int {
+        return sincronizarComPastas(com.radioterapia.ai.util.StorageLocal.photos(context))
+    }
+
+    internal fun sincronizarComPastas(photos: File): Int {
+        // Uma migração adiada por falha no backup não pode ser feita indiretamente
+        // pela abertura do histórico. Também nunca sobrescreve um cache ilegível.
+        if (leituraFalhou || dados.optJSONObject(CHAVE_META)?.optInt("versao", 0) != SCHEMA_ATUAL) return 0
         var novos = 0
+        var alterados = 0
+        var ambiguos = 0
         try {
-            val photos = com.radioterapia.ai.util.StorageLocal.photos(context)
-            val dirs = photos.listFiles()?.filter { it.isDirectory } ?: return 0
+            val dirs = photos.listFiles()?.filter { it.isDirectory &&
+                !it.name.startsWith(".") && !it.name.startsWith("_") &&
+                !it.name.equals("BACKUP_ATUALIZACAO", true) } ?: return 0
+            val aliases = aliasesDeReirradiacao(dirs)
+            if (aliases.isNotEmpty()) {
+                if (!guardarBackupMigracao(SCHEMA_ATUAL)) return 0
+                for ((origem, destino, prontuario) in aliases) {
+                    val obj = dados.getJSONObject(origem)
+                    obj.put("prontuario", prontuario)
+                    if (dados.has(destino)) mesclarMesmaIdentidade(origem, destino) else {
+                        dados.put(destino, obj)
+                        dados.remove(origem)
+                    }
+                }
+                alterados += aliases.size
+            }
             for (dir in dirs) {
-                val nomePasta = dir.name ?: continue
-                // Separa "NOME - PRONTUARIO" (o mesmo padrão usado ao salvar).
-                val idx = nomePasta.lastIndexOf(" - ")
-                val nome = if (idx > 0) nomePasta.substring(0, idx).trim() else nomePasta.trim()
-                val pront = if (idx > 0) nomePasta.substring(idx + 3).trim() else ""
-                val chave = chavePadrao(nome)
-                if (chave.isBlank() || dados.has(chave)) continue
-                val arquivos = dir.listFiles()?.filter { it.isFile } ?: emptyList()
-                val ult = arquivos.maxOfOrNull { it.lastModified() } ?: dir.lastModified()
+                val nome = StorageLocal.nomeDaPasta(dir.name)
+                val pront = StorageLocal.prontuarioDaPasta(dir.name)
+                val base = chavePadrao(nome)
+                if (base.isBlank()) continue
+                val codigo = pront.replace(Regex("[^A-Za-z0-9]"), "")
+                val chave = if (codigo.isNotBlank()) "$base | $codigo" else base
+                if (codigo.isBlank() && !dados.has(base) &&
+                    chavesPacientes().any { it.startsWith("$base | ") }) {
+                    // Pasta legada sem prontuário não identifica qual homônimo é.
+                    ambiguos++
+                    continue
+                }
+                val existente = dados.optJSONObject(chave)
+                if (existente != null && existente.optString("prontuario", "").trim() != pront) {
+                    // A chave antiga remove pontuação; não sobrescrever outra identidade.
+                    ambiguos++
+                    continue
+                }
+                val arquivos = dir.listFiles()?.filter { it.isFile && !it.name.startsWith(".") &&
+                    (it.extension.equals("pdf", true) || it.extension.equals("jpg", true) ||
+                        it.extension.equals("jpeg", true)) }.orEmpty()
+                if (arquivos.isEmpty()) continue
+                val ult = arquivos.maxOf { it.lastModified() }
                 // Quantas simulacoes = a MAIOR marca de simulacao nos nomes das
                 // fotos e fichas, e nao a quantidade de PDFs. A pasta pode
                 // guardar varias versoes da ficha de uma mesma simulacao (a
@@ -511,23 +581,53 @@ class PatientCache(context: Context) {
                 // contagem decide o numero da proxima simulacao, que vai no nome
                 // de cada arquivo: contar PDFs numeraria uma reirradiacao que
                 // nao existe.
-                val nSim = arquivos
-                    .filter { !it.name.startsWith(".") &&
-                        (it.extension.equals("pdf", true) || it.extension.equals("jpg", true) ||
-                            it.extension.equals("jpeg", true)) }
-                    .maxOfOrNull { com.radioterapia.ai.util.NomeArquivo.numeroSimulacao(it.name) }
-                    ?.coerceAtLeast(1) ?: 1
-                val obj = JSONObject()
-                obj.put("prontuario", pront)
-                obj.put("nascimento", "")
-                obj.put("simulacoes", nSim)
-                obj.put("ultima_simulacao", ult)
+                val nPasta = Regex("(?i)NOVA SIMULACAO\\s+(\\d+)\\s*$").find(dir.name)
+                    ?.groupValues?.get(1)?.toIntOrNull()?.let { it + 1 } ?: 1
+                val nSim = maxOf(nPasta, arquivos.maxOf {
+                    com.radioterapia.ai.util.NomeArquivo.numeroSimulacao(it.name)
+                }).coerceAtLeast(1)
+                val obj = existente ?: JSONObject().put("prontuario", pront).put("nascimento", "")
+                val atual = obj.optInt("simulacoes", obj.optInt("sessoes", 0))
+                // Repetir o scan é idempotente; nunca incrementa uma simulação.
+                if (existente != null && nSim <= atual) continue
+                obj.put("simulacoes", maxOf(atual, nSim))
+                obj.put("ultima_simulacao", maxOf(ult, obj.optLong("ultima_simulacao", 0)))
                 dados.put(chave, obj)
-                novos++
+                if (existente == null) novos++ else alterados++
             }
-            if (novos > 0) salvar()
+            if (novos > 0 || alterados > 0) salvar()
+            Log.i("PatientCache", "history_scan folders=${dirs.size} added=$novos updated=$alterados ambiguous=$ambiguos total=${chavesPacientes().size}")
         } catch (_: Exception) { /* leitura best-effort */ }
         return novos
+    }
+
+    /** A versão antiga anexava NOVA SIMULACAO ao prontuário. Só repara o
+     * registro vazio produzido por esse scan, com a pasta exata como prova. */
+    private fun aliasesDeReirradiacao(dirs: List<File>): List<Triple<String, String, String>> {
+        val aliases = mutableListOf<Triple<String, String, String>>()
+        val camposDoScan = setOf("prontuario", "nascimento", "simulacoes", "ultima_simulacao")
+        for (dir in dirs) {
+            val idx = dir.name.lastIndexOf(" - ")
+            if (idx <= 0) continue
+            val base = chavePadrao(dir.name.substring(0, idx))
+            val prontAntigo = dir.name.substring(idx + 3).trim()
+            val prontCorreto = StorageLocal.prontuarioDaPasta(dir.name)
+            if (prontCorreto.isBlank() || prontCorreto == prontAntigo) continue
+            val codigo = prontCorreto.replace(Regex("[^A-Za-z0-9]"), "")
+            if (codigo.isBlank()) continue
+            val destino = "$base | $codigo"
+            val existente = dados.optJSONObject(destino)
+            if (existente != null && existente.optString("prontuario", "").trim() != prontCorreto) continue
+            val compostaAntiga = "$base | ${prontAntigo.replace(Regex("[^A-Za-z0-9]"), "") }"
+            for (origem in listOf(base, compostaAntiga)) {
+                val obj = dados.optJSONObject(origem) ?: continue
+                if (obj.optString("prontuario", "") != prontAntigo ||
+                    obj.optString("nascimento", "").isNotBlank() ||
+                    obj.keys().asSequence().any { it !in camposDoScan }) continue
+                aliases.add(Triple(origem, destino, prontCorreto))
+            }
+        }
+        return aliases.distinct()
     }
 
     /** Chaves (nomes) cuja última simulação está dentro dos últimos [meses]. */
@@ -628,7 +728,7 @@ class PatientCache(context: Context) {
         var novos = 0; var atualizados = 0; var ignorados = 0
         for (i in inicio until linhas.size) {
             val cols = parseLinhaCsv(linhas[i])
-            val nome = cols.getOrNull(0)?.trim() ?: ""
+            val nome = nomeDoCsv(cols.getOrNull(0).orEmpty(), cols.getOrNull(1).orEmpty())
             // Linha só faz sentido com nome; nascimento, quando vier, tem de ser data.
             val nasc = cols.getOrNull(2)?.trim() ?: ""
             val nascOk = nasc.isBlank() ||
@@ -657,17 +757,22 @@ class PatientCache(context: Context) {
         val inicio = if (linhas[0].uppercase().startsWith("NOME")) 1 else 0
         for (i in inicio until linhas.size) {
             val cols = parseLinhaCsv(linhas[i])
-            val nome = cols.getOrNull(0)?.trim() ?: ""
-            if (nome.isBlank()) continue
-            val chave = chavePadrao(nome)
-            if (chave.isBlank()) continue
             val pront = cols.getOrNull(1)?.trim() ?: ""
+            val nome = nomeDoCsv(cols.getOrNull(0).orEmpty(), pront)
+            if (nome.isBlank()) continue
+            val base = chavePadrao(nome)
+            if (base.isBlank()) continue
+            val codigo = pront.replace(Regex("[^A-Za-z0-9]"), "")
+            val chave = if (codigo.isNotBlank()) "$base | $codigo" else base
+            if (codigo.isBlank() && chavesPacientes().any { it.startsWith("$base | ") }) continue
+            val existente = dados.optJSONObject(chave)
+            if (existente != null && existente.optString("prontuario", "").trim() != pront) continue
             val nasc = cols.getOrNull(2)?.trim() ?: ""
             val simsImp = cols.getOrNull(3)?.trim()?.toIntOrNull() ?: 0
             val ultImp = cols.getOrNull(4)?.trim()?.let {
                 try { if (it.isBlank()) 0L else fmt.parse(it)?.time ?: 0L } catch (_: Exception) { 0L }
             } ?: 0L
-            val obj = if (dados.has(chave)) dados.getJSONObject(chave) else JSONObject()
+            val obj = existente ?: JSONObject()
             // Mescla: maior nº de simulações + data mais recente; preenche campos vazios
             val simsAtual = obj.optInt("simulacoes", obj.optInt("sessoes", 0))
             obj.put("simulacoes", maxOf(simsAtual, simsImp))
@@ -679,6 +784,15 @@ class PatientCache(context: Context) {
         }
         salvar()
         return conta
+    }
+
+    /** CSVs anteriores exportavam a chave interna como nome; aceita esse backup sem concatenar o prontuário. */
+    private fun nomeDoCsv(nome: String, prontuario: String): String {
+        val texto = nome.trim()
+        if (!texto.contains(" | ")) return texto
+        val codigo = prontuario.trim().replace(Regex("[^A-Za-z0-9]"), "")
+        return if (codigo.isNotBlank() && texto.substringAfterLast(" | ") == codigo)
+            texto.substringBeforeLast(" | ").trim() else ""
     }
 
     private fun escaparCsv(campo: String): String =
@@ -734,13 +848,22 @@ class PatientCache(context: Context) {
         val pront = prontuario.trim().replace(Regex("[^A-Za-z0-9]"), "")
         if (pront.isNotBlank()) {
             val composta = "$base | $pront"
-            if (dados.has(composta)) return composta
+            if (dados.has(composta)) {
+                // A chave histórica remove pontuação, mas os identificadores
+                // conferidos podem ser distintos. A conciliação preserva esse
+                // legado; a leitura também precisa respeitar a identidade exata.
+                val pComposta = dados.getJSONObject(composta).optString("prontuario", "").trim()
+                val pLegada = dados.optJSONObject(base)?.optString("prontuario", "")?.trim()
+                if (pComposta != prontuario.trim() && pLegada == prontuario.trim()) return base
+                return composta
+            }
             // Migração: registro legado só com o nome, do MESMO prontuário (ou sem
             // prontuário gravado) vira chave composta.
             if (dados.has(base)) {
                 val obj = dados.getJSONObject(base)
                 val pAntigo = obj.optString("prontuario", "").replace(Regex("[^A-Za-z0-9]"), "")
                 if (pAntigo.isBlank() || pAntigo == pront) {
+                    if (dados.optJSONObject(CHAVE_META)?.optInt("versao", 0) != SCHEMA_ATUAL) return base
                     obj.put("prontuario", prontuario.trim())
                     dados.put(composta, obj)
                     dados.remove(base)
@@ -772,23 +895,36 @@ class PatientCache(context: Context) {
      */
     private fun consolidar(base: String, composta: String) {
         try {
-            if (base == composta || !dados.has(base) || !dados.has(composta)) return
-            val velho = dados.getJSONObject(base)
-            val novo = dados.getJSONObject(composta)
-            for (campo in listOf("nascimento", "sexo", "medico_assistente",
-                                 "equipamento", "foto_rosto_path")) {
-                if (novo.optString(campo, "").isBlank() && velho.optString(campo, "").isNotBlank())
-                    novo.put(campo, velho.optString(campo))
-            }
-            val simsVelho = velho.optInt("simulacoes", velho.optInt("sessoes", 0))
-            if (simsVelho > novo.optInt("simulacoes", 0)) novo.put("simulacoes", simsVelho)
-            val ultVelho = velho.optLong("ultima_simulacao", 0)
-            if (ultVelho > novo.optLong("ultima_simulacao", 0))
-                novo.put("ultima_simulacao", ultVelho)
-            dados.put(composta, novo)
-            dados.remove(base)
-            salvar()
+            if (dados.optJSONObject(CHAVE_META)?.optInt("versao", 0) != SCHEMA_ATUAL) return
+            if (mesclarMesmaIdentidade(base, composta)) salvar()
         } catch (_: Exception) { }
+    }
+
+    private fun mesclarMesmaIdentidade(origem: String, destino: String): Boolean {
+        if (origem == destino) return false
+        val velho = dados.optJSONObject(origem) ?: return false
+        val novo = dados.optJSONObject(destino) ?: return false
+        if (origem.substringBefore(" | ") != destino.substringBefore(" | ")) return false
+        val pront = velho.optString("prontuario", "").trim()
+        if (pront.isBlank() || pront != novo.optString("prontuario", "").trim()) return false
+        val nascVelho = velho.optString("nascimento", "").trim()
+        val nascNovo = novo.optString("nascimento", "").trim()
+        if (nascVelho.isNotBlank() && nascNovo.isNotBlank() && nascVelho != nascNovo) {
+            val comparavel = com.radioterapia.ai.csv.CandidatosPaciente.nascimentoComparavel(nascVelho)
+            if (comparavel.isBlank() || comparavel !=
+                com.radioterapia.ai.csv.CandidatosPaciente.nascimentoComparavel(nascNovo)) return false
+        }
+        // Campos desconhecidos de versões futuras também sobrevivem ao reparo.
+        for (campo in velho.keys().asSequence().toList()) {
+            if (!novo.has(campo) || novo.isNull(campo) || novo.opt(campo) == "")
+                novo.put(campo, velho.get(campo))
+        }
+        novo.put("simulacoes", maxOf(velho.optInt("simulacoes", velho.optInt("sessoes", 0)),
+            novo.optInt("simulacoes", novo.optInt("sessoes", 0))))
+        novo.put("ultima_simulacao", maxOf(velho.optLong("ultima_simulacao", velho.optLong("ultima_sessao", 0)),
+            novo.optLong("ultima_simulacao", novo.optLong("ultima_sessao", 0))))
+        dados.remove(origem)
+        return true
     }
 
     /** true se existe mais de um paciente com este nome (prontuários distintos). */

@@ -53,6 +53,8 @@ interface DestinoSync {
         val sucesso: Boolean,
         val erro: String = "",
         val permanente: Boolean = false,
+        /** Transporte caiu mesmo após a recuperação: a fila espera a próxima rodada. */
+        val conexaoInterrompida: Boolean = false,
     ) {
         companion object {
             val OK = Resultado(true)

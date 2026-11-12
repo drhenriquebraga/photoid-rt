@@ -9,6 +9,7 @@ import com.hierynomus.mssmb2.SMB2CreateDisposition
 import com.hierynomus.mssmb2.SMB2CreateOptions
 import com.hierynomus.mssmb2.SMB2ShareAccess
 import com.hierynomus.mssmb2.SMBApiException
+import com.hierynomus.protocol.transport.TransportException
 import com.hierynomus.smbj.SMBClient
 import com.hierynomus.smbj.SmbConfig
 import com.hierynomus.smbj.auth.AuthenticationContext
@@ -27,13 +28,19 @@ import com.radioterapia.ai.treatment.ProtocoloSpeech
 import com.radioterapia.ai.util.StorageLocal
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.EOFException
 import java.io.IOException
+import java.io.InputStream
 import java.io.InterruptedIOException
 import java.io.OutputStream
+import java.net.SocketException
+import java.net.SocketTimeoutException
 import java.security.MessageDigest
 import java.util.EnumSet
 import java.util.UUID
+import java.util.concurrent.CancellationException
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 
 /**
  * Destino SMB — o caso do servidor de arquivos do hospital.
@@ -59,6 +66,7 @@ class DestinoSmb(
     private val perfil: PerfilSync,
     private val senha: String,
     private val mensagemConflito: String = "",
+    private val continuar: () -> Boolean = { true },
 ) : DestinoSync {
 
     private var cliente: SMBClient? = null
@@ -66,6 +74,10 @@ class DestinoSmb(
     private var sessao: Session? = null
     private var share: DiskShare? = null
     private var cacheRaiz: RaizListada? = null
+    private var etapa = "início"
+    private var bytesConfirmados = 0L
+    private var tamanhoEsperado = 0L
+    private var tentativaAtual = 1
 
     private data class RaizListada(val vistoEmNs: Long, val candidatas: List<PastaPacienteSmb.Candidata>)
 
@@ -73,6 +85,10 @@ class DestinoSmb(
         val b = SmbConfig.builder()
             .withTimeout(20, TimeUnit.SECONDS)
             .withSoTimeout(60, TimeUnit.SECONDS)
+            // copyTo(64 KiB) não limita o buffer interno de 1 MiB do SMBJ.
+            // Cada READ/WRITE fica em um único crédito SMB, inclusive em Wi-Fi.
+            .withReadBufferSize(BLOCO_TRANSFERENCIA)
+            .withWriteBufferSize(BLOCO_TRANSFERENCIA)
             // DFS DESLIGADO de propósito: resolver referral exige consultar o
             // controlador de domínio, e a conta do tablet costuma não poder.
             // Quem usa DFS configura o caminho já resolvido.
@@ -94,8 +110,12 @@ class DestinoSmb(
         )
 
     private fun abrir(log: LogConexao?): DiskShare {
-        share?.let { if (it.isConnected) return it }
+        conferirContinuidade()
+        // Share.isConnected só informa se close() foi chamado; o socket pode
+        // ter caído enquanto essa flag continua true (SMBJ 0.13).
+        share?.let { if (it.isConnected && conexao?.isConnected == true) return it }
         fechar()
+        etapa = "conexão"
         val porta = perfil.portaEfetiva()
         log?.passo("SMB: protocolo declarado ${perfil.protocolo}, " +
                 "cifragem ${if (perfil.protocolo.uppercase() == "SMB3") "ligada" else "desligada"}")
@@ -109,13 +129,18 @@ class DestinoSmb(
         log?.passo("SMB: autenticando usuário '${perfil.usuario}'" +
                 (if (perfil.dominio.isNotBlank()) " no domínio '${perfil.dominio}'" else " sem domínio"))
         senha.let { log?.senha(it) }
+        conferirContinuidade()
+        etapa = "autenticação"
         val s = conn.authenticate(autenticacao())
         sessao = s
         log?.ok("SMB: autenticado")
         log?.passo("SMB: abrindo share '${perfil.share}'")
+        conferirContinuidade()
+        etapa = "share"
         val d = s.connectShare(perfil.share.trim()) as DiskShare
         share = d
         log?.ok("SMB: share aberto")
+        log?.passo("SMB: blocos de $BLOCO_TRANSFERENCIA bytes, assinatura obrigatória")
         return d
     }
 
@@ -124,43 +149,60 @@ class DestinoSmb(
         partes.filter { it.isNotBlank() }
             .joinToString("\\") { it.trim('/', '\\').replace('/', '\\') }
 
-    override fun testar(log: LogConexao): Boolean = try {
+    override fun testar(log: LogConexao): Boolean = resultadoEnvio(log, perfil.integracaoSpeech) {
         val d = if (perfil.integracaoSpeech) abrirProtegido(log) else abrir(log)
         val pastaAlvo = if (perfil.integracaoSpeech) raizProtegida() else caminho(perfil.caminhoRemoto)
-        // A PROVA DE ESCRITA é gravar de verdade. "Conectou no share" responde
-        // uma pergunta que ninguém fez: o que se quer saber é se a foto vai
-        // chegar lá. Um arquivo vazio, com nome datado, escrito e apagado em
-        // seguida — e se o apagar falhar, fica um arquivo de 0 byte, que é
-        // infinitamente melhor que descobrir o problema com o paciente na mesa.
-        val nomeProva = ".photoid_teste_${System.currentTimeMillis()}.tmp"
+        // Um arquivo vazio testa CREATE, mas não testa WRITE nem READ. A prova
+        // usa o mesmo envio em blocos das fotos e confere os bytes relidos.
+        val dados = ByteArray(BLOCO_TRANSFERENCIA * 3 + 17) { (it * 31 + 7).toByte() }
+        val nomeProva = ".photoid_teste_${UUID.randomUUID()}.tmp"
         val alvo = caminho(pastaAlvo, nomeProva)
-        log.passo("SMB: gravando arquivo de prova em '$alvo'")
+        var criada = false
+        fun abrirProva() = d.openFile(alvo, EnumSet.of(AccessMask.GENERIC_WRITE), null,
+            SMB2ShareAccess.ALL, SMB2CreateDisposition.FILE_CREATE,
+            if (perfil.integracaoSpeech) opcoesSeguras() else null)
+        log.passo("SMB: transferindo ${dados.size} bytes sintéticos em múltiplos blocos")
         try {
-            escrever(d, alvo, null)
-        } catch (e: SMBApiException) {
-            if (e.status == NtStatus.STATUS_OBJECT_PATH_NOT_FOUND) {
-                log.passo("SMB: caminho não existe, criando '$pastaAlvo'")
+            etapa = "criação da prova"
+            val prova = try { abrirProva() } catch (e: SMBApiException) {
+                if (e.status != NtStatus.STATUS_OBJECT_PATH_NOT_FOUND) throw e
                 criarPastas(d, pastaAlvo, log)
-                escrever(d, alvo, null)
-            } else throw e
+                abrirProva()
+            }
+            criada = true // FILE_CREATE confirmou que este temporário é nosso.
+            prova.use { f ->
+                dados.inputStream().use { entrada ->
+                    copiarBlocos(entrada, dados.size.toLong(),
+                        { bloco, offset, quantidade -> f.write(bloco, offset, 0, quantidade) },
+                        { f.flush() })
+                }
+            }
+            log.ok("SMB: ${dados.size} bytes gravados e confirmados")
+            etapa = "releitura da prova"
+            conferirContinuidade()
+            d.openFile(alvo, EnumSet.of(AccessMask.GENERIC_READ), null, SMB2ShareAccess.ALL,
+                SMB2CreateDisposition.FILE_OPEN,
+                if (perfil.integracaoSpeech) opcoesSeguras() else null).use { f ->
+                if (perfil.integracaoSpeech) exigirRegular(f.fileInformation.basicInformation.fileAttributes)
+                f.inputStream.use { entrada -> conferirProva(entrada, dados) }
+            }
+            log.ok("SMB: releitura conferida, ${dados.size} bytes idênticos")
+            if (perfil.integracaoSpeech) {
+                d.list(pastaAlvo)
+                log.ok("SMB: listagem da raiz SPEECH confirmada")
+            }
+            DestinoSync.Resultado.OK
+        } finally {
+            // Só remove o temporário que esta chamada conseguiu criar. Nenhum
+            // arquivo de backup/paciente participa da limpeza ou é apagado.
+            if (criada) try {
+                d.rm(alvo)
+                log.ok("SMB: arquivo de prova removido")
+            } catch (e: Exception) {
+                log.passo("SMB: temporário sintético mantido (${e.javaClass.simpleName})")
+            }
         }
-        log.ok("SMB: gravação confirmada")
-        try {
-            d.rm(alvo); log.ok("SMB: arquivo de prova removido")
-        } catch (e: Exception) {
-            log.passo("SMB: não foi possível remover o arquivo de prova " +
-                    "(${e.javaClass.simpleName}). Ele fica lá, com 0 byte.")
-        }
-        if (perfil.integracaoSpeech) {
-            d.list(pastaAlvo)
-            log.ok("SMB: listagem da raiz SPEECH confirmada")
-        }
-        true
-    } catch (e: Exception) {
-        log.excecao("SMB", e)
-        log.passo(dica(e))
-        false
-    }
+    }.sucesso
 
     override fun enviar(local: File, caminhoRelativo: String, nomeRemoto: String,
                         log: LogConexao?): DestinoSync.Resultado = resultadoEnvio(log) {
@@ -560,30 +602,90 @@ class DestinoSmb(
         else -> false
     }
 
-    private inline fun resultadoEnvio(log: LogConexao?, protegido: Boolean = false,
-                                     enviar: () -> DestinoSync.Resultado): DestinoSync.Resultado =
-        try {
-            enviar()
-        } catch (e: SMBApiException) {
-            log?.excecao("SMB", e)
-            // Credencial recusada e acesso negado não melhoram com repetição.
-            // Marcá-los como permanentes é o que impede a fila de girar a noite
-            // inteira contra um servidor que já respondeu que não.
-            val permanente = e.status == NtStatus.STATUS_LOGON_FAILURE ||
-                    e.status == NtStatus.STATUS_ACCESS_DENIED ||
-                    e.status == NtStatus.STATUS_ACCOUNT_DISABLED ||
-                    e.status == NtStatus.STATUS_BAD_NETWORK_NAME
-            val erro = if (protegido) e.status.toString() else "${e.status}: ${e.message}"
-            if (permanente) DestinoSync.Resultado.recusado(erro)
-            else DestinoSync.Resultado.falha(erro)
-        } catch (e: Exception) {
-            log?.excecao("SMB", e)
-            val erro = if (protegido) e.javaClass.simpleName
-            else "${e.javaClass.simpleName}: ${e.message ?: "sem mensagem"}"
-            DestinoSync.Resultado.falha(erro)
+    private fun resultadoEnvio(log: LogConexao?, protegido: Boolean = false,
+                               enviar: () -> DestinoSync.Resultado): DestinoSync.Resultado {
+        for (tentativa in 1..2) {
+            tentativaAtual = tentativa
+            bytesConfirmados = 0L
+            tamanhoEsperado = 0L
+            etapa = "início"
+            try {
+                conferirContinuidade()
+                return enviar()
+            } catch (e: Exception) {
+                val causas = causas(e)
+                val cancelado = Thread.currentThread().isInterrupted || causas.any {
+                    it is InterruptedException || it is CancellationException ||
+                        it is InterruptedIOException && it !is SocketTimeoutException
+                }
+                if (causas.any { it is InterruptedException }) Thread.currentThread().interrupt()
+                val api = causas.filterIsInstance<SMBApiException>().firstOrNull()
+                val permanente = api?.status in setOf(NtStatus.STATUS_LOGON_FAILURE,
+                    NtStatus.STATUS_ACCESS_DENIED, NtStatus.STATUS_ACCOUNT_DISABLED,
+                    NtStatus.STATUS_BAD_NETWORK_NAME)
+                val transporte = !permanente && causas.any {
+                    it is TransportException || it is SocketException || it is SocketTimeoutException ||
+                        it is EOFException || it is TimeoutException ||
+                        it is SMBApiException && it.status.name in ESTADOS_CONEXAO_PERDIDA
+                }
+                if (transporte || cancelado) invalidarConexao()
+                // A mesma guarda do motor é relida antes de qualquer nova
+                // conexão. Desligamento, prazo e cancelamento só deixam fila.
+                if (cancelado || !continuar()) return DestinoSync.Resultado(false)
+                val erro = diagnostico(causas)
+                log?.falha(erro)
+                if (!protegido) log?.passo(dica(e))
+                if (transporte && tentativa == 1) {
+                    log?.passo("SMB: reconexão única; arquivo reiniciado desde o byte zero")
+                    continue
+                }
+                return when {
+                    permanente -> DestinoSync.Resultado.recusado(erro)
+                    transporte -> DestinoSync.Resultado(false, erro, conexaoInterrompida = true)
+                    else -> DestinoSync.Resultado.falha(erro)
+                }
+            }
         }
+        error("Tentativas SMB esgotadas")
+    }
 
-    private fun escrever(d: DiskShare, alvo: String, local: File?, protegido: Boolean = false) {
+    private fun conferirContinuidade() {
+        if (Thread.currentThread().isInterrupted || !continuar()) throw InterruptedIOException()
+    }
+
+    private fun causas(erro: Throwable): List<Throwable> {
+        val lista = mutableListOf<Throwable>()
+        var atual: Throwable? = erro
+        while (atual != null && lista.size < 16 && lista.none { it === atual }) {
+            lista.add(atual)
+            atual = atual.cause
+        }
+        return lista
+    }
+
+    /** Sem caminho, nome de arquivo, paciente, credencial ou mensagem arbitrária. */
+    private fun diagnostico(causas: List<Throwable>): String {
+        val tipos = causas.joinToString(" > ") {
+            if (it is SMBApiException) "${it.javaClass.simpleName}(${it.status})" else it.javaClass.simpleName
+        }
+        return "SMB: etapa=$etapa; bytes=$bytesConfirmados/$tamanhoEsperado; " +
+            "tentativa=$tentativaAtual/2; causa=$tipos"
+    }
+
+    private fun invalidarConexao() {
+        val conn = conexao
+        val cli = cliente
+        share = null; sessao = null; conexao = null; cliente = null; cacheRaiz = null
+        // Socket inválido não recebe TREE_DISCONNECT/LOGOFF: force fecha o
+        // transporte e impede que cada limpeza espere outro timeout de rede.
+        try { conn?.close(true) } catch (_: Exception) { }
+        try { cli?.close() } catch (_: Exception) { }
+    }
+
+    private fun escrever(d: DiskShare, alvo: String, local: File, protegido: Boolean = false) {
+        conferirContinuidade()
+        etapa = "abertura do arquivo"
+        tamanhoEsperado = local.length()
         val acesso = EnumSet.of(AccessMask.GENERIC_WRITE)
         if (protegido) acesso.add(AccessMask.FILE_READ_ATTRIBUTES)
         d.openFile(
@@ -594,15 +696,57 @@ class DestinoSmb(
             if (protegido) SMB2CreateDisposition.FILE_OPEN_IF else SMB2CreateDisposition.FILE_OVERWRITE_IF,
             if (protegido) opcoesSeguras() else null,
         ).use { f ->
-            if (local == null) return@use
             if (protegido) {
                 exigirRegular(f.fileInformation.basicInformation.fileAttributes)
                 f.setLength(0)
             }
-            f.outputStream.use { saida ->
-                local.inputStream().use { entrada -> entrada.copyTo(saida, 64 * 1024) }
+            local.inputStream().use { entrada ->
+                copiarBlocos(entrada, tamanhoEsperado,
+                    { bloco, offset, quantidade -> f.write(bloco, offset, 0, quantidade) },
+                    { f.flush() })
             }
+            etapa = "fechamento do arquivo"
         }
+    }
+
+    /** Cada ACK é conferido antes de avançar o offset; flush também precisa responder. */
+    internal fun copiarBlocos(entrada: InputStream, esperado: Long,
+                              gravar: (ByteArray, Long, Int) -> Long, confirmar: () -> Unit): Long {
+        tamanhoEsperado = esperado
+        bytesConfirmados = 0L
+        etapa = "gravação"
+        val bloco = ByteArray(BLOCO_TRANSFERENCIA)
+        while (true) {
+            conferirContinuidade()
+            val lidos = entrada.read(bloco)
+            if (lidos < 0) break
+            if (lidos == 0) continue
+            if (lidos > esperado - bytesConfirmados) throw IOException("Arquivo local mudou")
+            val escritos = gravar(bloco, bytesConfirmados, lidos)
+            if (escritos != lidos.toLong()) throw IOException("Gravação incompleta no servidor")
+            bytesConfirmados += escritos
+        }
+        if (bytesConfirmados != esperado) throw IOException("Arquivo local mudou")
+        conferirContinuidade()
+        etapa = "confirmação da gravação"
+        confirmar()
+        return bytesConfirmados
+    }
+
+    internal fun conferirProva(entrada: InputStream, esperado: ByteArray) {
+        val bloco = ByteArray(BLOCO_TRANSFERENCIA)
+        var offset = 0
+        while (true) {
+            conferirContinuidade()
+            val lidos = entrada.read(bloco)
+            if (lidos < 0) break
+            if (lidos > esperado.size - offset) throw IOException("Prova de leitura divergente")
+            for (i in 0 until lidos) {
+                if (bloco[i] != esperado[offset + i]) throw IOException("Prova de leitura divergente")
+            }
+            offset += lidos
+        }
+        if (offset != esperado.size) throw IOException("Prova de leitura incompleta")
     }
 
     /**
@@ -634,6 +778,10 @@ class DestinoSmb(
     } catch (_: Exception) { -1L }
 
     override fun fechar() {
+        if (conexao?.isConnected != true) {
+            invalidarConexao()
+            return
+        }
         try { share?.close() } catch (_: Exception) { }
         try { sessao?.close() } catch (_: Exception) { }
         try { conexao?.close() } catch (_: Exception) { }
@@ -645,9 +793,9 @@ class DestinoSmb(
     /**
      * A tradução do erro para o que se faz a respeito.
      *
-     * Não substitui a mensagem do servidor — ela continua no log, inteira, para
-     * a TI do hospital. Esta linha é para quem está na sala e precisa saber se
-     * o problema é dele ou de outra pessoa.
+     * Complementa o diagnóstico por etapa, bytes e cadeia de tipos. Mensagens
+     * arbitrárias do servidor não entram no resumo, pois podem citar a pasta
+     * de um paciente. Esta linha orienta quem está na sala sobre a configuração.
      */
     private fun dica(e: Exception): String = when {
         e is SMBApiException && e.status == NtStatus.STATUS_LOGON_FAILURE ->
@@ -668,6 +816,10 @@ class DestinoSmb(
     }
 
     private companion object {
+        const val BLOCO_TRANSFERENCIA = 64 * 1024
+        val ESTADOS_CONEXAO_PERDIDA = setOf("STATUS_NETWORK_SESSION_EXPIRED", "STATUS_USER_SESSION_DELETED",
+            "STATUS_NETWORK_NAME_DELETED", "STATUS_CONNECTION_DISCONNECTED", "STATUS_CONNECTION_RESET",
+            "STATUS_IO_TIMEOUT")
         const val LIMITE_DOCUMENTO = 64L * 1024 * 1024
     }
 }

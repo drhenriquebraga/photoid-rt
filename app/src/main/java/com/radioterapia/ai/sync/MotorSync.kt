@@ -288,7 +288,14 @@ class MotorSync(private val context: Context) {
                             locais: List<Local>, fim: Long, seguir: () -> Boolean): Resumo {
         val arquivos = locais.filter { pastaEnviavel(perfil, it.emPhotos, it.pasta, it.nome) }
         val indice = IndiceEnviados(context, perfil.id)
-        val destino = Destinos.criar(context, perfil, store.senha(perfil.id))
+        fun vigenciaAtual(): Vigencia =
+            synchronized(TRAVA_PERFIS) { vigencia(perfil, store.obter(perfil.id)) }
+
+        // A reconexão interna também respeita o interruptor, o prazo e o
+        // perfil atual. A trava protege só a releitura, nunca a transferência.
+        val destino = Destinos.criar(context, perfil, store.senha(perfil.id)) {
+            System.currentTimeMillis() < fim && seguir() && vigenciaAtual() == Vigencia.VALE
+        }
         val baseInstitucional = if (perfil.usaIntegracaoSpeech()) {
             BasePacientesInstitucional.paraPerfil(context, perfil)
         } else null
@@ -298,9 +305,6 @@ class MotorSync(private val context: Context) {
         var erro = ""
         var interrompido = false
         var semRede = false
-
-        fun vigenciaAtual(): Vigencia =
-            synchronized(TRAVA_PERFIS) { vigencia(perfil, store.obter(perfil.id)) }
 
         try {
             for (a in arquivos) {
@@ -378,11 +382,13 @@ class MotorSync(private val context: Context) {
                             }
                         }
                     }
-                    r.permanente -> {
+                    r.permanente || r.conexaoInterrompida -> {
                         // Recusa que não melhora com repetição para a varredura
                         // inteira deste perfil: insistir arquivo por arquivo
                         // contra uma credencial recusada só enche o log do
                         // servidor e gasta a bateria do tablet.
+                        // O transporte que caiu após a reconexão também pausa
+                        // o lote: os demais arquivos aguardam a próxima rodada.
                         erro = r.erro
                         pendentes++
                         semRede = true
@@ -402,9 +408,12 @@ class MotorSync(private val context: Context) {
         // "tudo enviado" ao destino novo, cujo índice foi zerado.
         when (vigenciaAtual()) {
             Vigencia.DESTINO_TROCADO -> return destinoTrocado(perfil, arquivos)
-            Vigencia.ROTEAMENTO_TROCADO -> interrompido = true
+            Vigencia.ROTEAMENTO_TROCADO, Vigencia.DESATIVADO, Vigencia.REMOVIDO -> interrompido = true
             else -> {}
         }
+        // A parada pode ocorrer no último arquivo, dentro da transferência;
+        // nesse caso não haverá outra iteração para atualizar este estado.
+        if (!seguir()) interrompido = true
 
         return Resumo(perfil.id, enviados, jaEstavam, pendentes, erro, interrompido)
     }

@@ -42,6 +42,7 @@ class CameraMiniaturasInstrumentation : Instrumentation() {
     private var safFlow = false
     private var finalizationFailureFlow = false
     private var remoteSnapshotFlow = false
+    private var historyFlow = false
 
     override fun onCreate(arguments: Bundle?) {
         super.onCreate(arguments)
@@ -51,6 +52,7 @@ class CameraMiniaturasInstrumentation : Instrumentation() {
         safFlow = arguments?.getString("safFlow") == "true"
         finalizationFailureFlow = arguments?.getString("finalizationFailureFlow") == "true"
         remoteSnapshotFlow = arguments?.getString("remoteSnapshotFlow") == "true"
+        historyFlow = arguments?.getString("historyFlow") == "true"
         start()
     }
 
@@ -97,6 +99,9 @@ class CameraMiniaturasInstrumentation : Instrumentation() {
             }
             if (remoteSnapshotFlow) {
                 result.putString("remote_snapshot_flow", SnapshotRemotoInstrumentation.verificar(this))
+            }
+            if (historyFlow) {
+                result.putString("history_flow", HistoricoDuplicadosInstrumentation.verificar(this))
             }
             Activity.RESULT_OK
         } catch (error: Throwable) {
