@@ -14,8 +14,9 @@ android {
         applicationId "com.radioterapia.ai"
         minSdk 24
         targetSdk 34
-        versionCode 35
-        versionName "4.7.0"
+        versionCode 36
+        versionName "4.7.1"
+        testInstrumentationRunner 'com.radioterapia.ai.camera.CameraMiniaturasInstrumentation'
         vectorDrawables.useSupportLibrary = true
         buildConfigField 'boolean', 'CONSULTA_VOZ', 'false'
     }

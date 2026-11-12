@@ -123,26 +123,6 @@ xmlns:app="http://schemas.android.com/apk/res-auto"
             android:layout_height="match_parent"
             android:visibility="gone" />
 
-        <!--
-            O AVISO "Ajuste para encaixar", embaixo e centrado.
-
-            Embaixo e nao em cima: o que o tecnico precisa ver enquanto enquadra
-            e o rosto ou o acessorio, que ficam no meio do visor. Um aviso no
-            topo cobriria a faixa onde a etiqueta costuma aparecer.
-
-            A MARGEM VEM DE @dimen, e nao dos 22dp de antes: a faixa de abas
-            passou a flutuar sobre a base do visor, e o aviso ficava por cima
-            dela. A margem e a altura da faixa mais a folga, entao ele sobe
-            junto quando a faixa muda de tamanho entre celular e tablet — com
-            um numero fixo, acertar um aparelho erraria o outro.
-        -->
-        <include
-            layout="@layout/aviso_encaixar"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_gravity="bottom|center_horizontal"
-            android:layout_marginBottom="@dimen/aviso_encaixar_base" />
-
         <!-- ZOOM vertical funcional (esquerda). clipChildren=false deixa a
              SeekBar girada aparecer e receber toque. -->
         <LinearLayout
@@ -247,20 +227,6 @@ xmlns:app="http://schemas.android.com/apk/res-auto"
                 android:textColor="#FFFFFF" />
         </LinearLayout>
 
-        <!-- Miniaturas das fotos tiradas: faixa TRANSPARENTE na base do visor -->
-        <androidx.recyclerview.widget.RecyclerView
-            android:id="@+id/recyclerThumbs"
-            android:layout_width="match_parent"
-            android:layout_height="68dp"
-            android:layout_gravity="bottom"
-            android:layout_marginStart="62dp"
-            android:paddingStart="4dp"
-            android:paddingEnd="4dp"
-            android:paddingTop="4dp"
-            android:paddingBottom="4dp"
-            android:background="#55000000"
-            android:visibility="gone" />
-
         <TextView
             android:id="@+id/txtIndicadorQualidade"
             android:layout_width="wrap_content"
@@ -294,37 +260,74 @@ xmlns:app="http://schemas.android.com/apk/res-auto"
             poder se sobrepor a elas; como irmao num LinearLayout ele empurraria
             a altura.
         -->
-        <FrameLayout
+        <RelativeLayout
             android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_gravity="bottom">
+            android:layout_height="match_parent">
 
-        <LinearLayout
-            android:id="@+id/tabsCategoria"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:orientation="horizontal">
+            <!-- O aviso usa o espaço acima da faixa, sem reduzir sua altura
+                 quando a fonte está ampliada ou o aparelho está deitado. -->
+            <include
+                layout="@layout/aviso_encaixar"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_above="@+id/layoutBaseCamera"
+                android:layout_centerHorizontal="true"
+                android:layout_marginBottom="22dp" />
 
-            <include layout="@layout/category_tab" android:id="@+id/tabFace" />
-            <include layout="@layout/category_tab" android:id="@+id/tabLabel" />
-            <include layout="@layout/category_tab" android:id="@+id/tabPositioning" />
-            <include layout="@layout/category_tab" android:id="@+id/tabAccessories" />
-            <include layout="@layout/category_tab" android:id="@+id/tabDocs" />
-        </LinearLayout>
+            <!-- Miniaturas e categorias ocupam linhas consecutivas, para que
+                 toda a altura das fotos permaneça acessível ao toque. -->
+            <LinearLayout
+                android:id="@+id/layoutBaseCamera"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:layout_alignParentBottom="true">
 
-            <!--
-                O INDICADOR. Largura zero aqui de proposito: ela e calculada
-                em codigo a partir do numero de abas que existirem, para o
-                dia em que uma categoria entrar ou sair nao deixar o
-                indicador com o tamanho errado.
-            -->
-            <View
-                android:id="@+id/indicadorAba"
-                android:layout_width="0dp"
-                android:layout_height="3dp"
-                android:layout_gravity="bottom|start"
-                android:background="@color/brand_primary" />
-        </FrameLayout>
+                <!-- 68dp da miniatura mais 4dp de espaço em cada borda vertical. -->
+                <androidx.recyclerview.widget.RecyclerView
+                    android:id="@+id/recyclerThumbs"
+                    android:layout_width="match_parent"
+                    android:layout_height="76dp"
+                    android:layout_marginStart="62dp"
+                    android:paddingStart="4dp"
+                    android:paddingEnd="4dp"
+                    android:paddingTop="4dp"
+                    android:paddingBottom="4dp"
+                    android:background="#55000000"
+                    android:visibility="gone" />
+
+                <FrameLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content">
+
+                    <LinearLayout
+                        android:id="@+id/tabsCategoria"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="horizontal">
+
+                        <include layout="@layout/category_tab" android:id="@+id/tabFace" />
+                        <include layout="@layout/category_tab" android:id="@+id/tabLabel" />
+                        <include layout="@layout/category_tab" android:id="@+id/tabPositioning" />
+                        <include layout="@layout/category_tab" android:id="@+id/tabAccessories" />
+                        <include layout="@layout/category_tab" android:id="@+id/tabDocs" />
+                    </LinearLayout>
+
+                    <!--
+                        O INDICADOR. Largura zero aqui de proposito: ela e calculada
+                        em codigo a partir do numero de abas que existirem, para o
+                        dia em que uma categoria entrar ou sair nao deixar o
+                        indicador com o tamanho errado.
+                    -->
+                    <View
+                        android:id="@+id/indicadorAba"
+                        android:layout_width="0dp"
+                        android:layout_height="3dp"
+                        android:layout_gravity="bottom|start"
+                        android:background="@color/brand_primary" />
+                </FrameLayout>
+            </LinearLayout>
+        </RelativeLayout>
     </FrameLayout>
 
     <!-- REGIÃO INFERIOR: esquerda (tabs + ações) | direita (botão capturar redondo) -->
