@@ -43,6 +43,7 @@ class CameraMiniaturasInstrumentation : Instrumentation() {
     private var finalizationFailureFlow = false
     private var remoteSnapshotFlow = false
     private var historyFlow = false
+    private var fractionsFlow = false
 
     override fun onCreate(arguments: Bundle?) {
         super.onCreate(arguments)
@@ -53,11 +54,25 @@ class CameraMiniaturasInstrumentation : Instrumentation() {
         finalizationFailureFlow = arguments?.getString("finalizationFailureFlow") == "true"
         remoteSnapshotFlow = arguments?.getString("remoteSnapshotFlow") == "true"
         historyFlow = arguments?.getString("historyFlow") == "true"
+        fractionsFlow = arguments?.getString("fractionsFlow") == "true"
         start()
     }
 
     override fun onStart() {
         val result = Bundle().apply { putInt("sdk", Build.VERSION.SDK_INT) }
+        // This opt-in path resolves view ids from the installed app. It can
+        // therefore run against the previous APK as a negative control too.
+        if (fractionsFlow) {
+            val code = try {
+                result.putString("fractions_flow", EdicaoFracoesInstrumentation(this).run())
+                Activity.RESULT_OK
+            } catch (error: Throwable) {
+                result.putString("error", Log.getStackTraceString(error))
+                Activity.RESULT_CANCELED
+            }
+            finish(code, result)
+            return
+        }
         val photo = File.createTempFile("camera-layout-", ".png", targetContext.cacheDir)
         val code = try {
             val bitmap = Bitmap.createBitmap(32, 32, Bitmap.Config.ARGB_8888)

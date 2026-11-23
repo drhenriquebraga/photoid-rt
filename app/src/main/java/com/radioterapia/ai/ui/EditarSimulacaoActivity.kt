@@ -6,6 +6,7 @@ import android.widget.AutoCompleteTextView
 import android.widget.Button
 import android.widget.EditText
 import android.widget.RadioButton
+import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
 import com.radioterapia.ai.AppConfig
@@ -26,7 +27,7 @@ import java.io.File
 
 /**
  * Edita SOMENTE os dados da SIMULAÇÃO (Time-Out + observações): médico, máquina,
- * sítio, riscos, alergia e observações. Não toca no cadastro (nome/nascimento/
+ * sítio, frações/visitas, riscos, alergia e observações. Não toca no cadastro (nome/nascimento/
  * sexo/prontuário) — isso fica no fluxo de "Editar cadastro". Ao salvar, regrava
  * os stores e regenera o PDF da mesma simulação, mantendo a página de Time-Out.
  */
@@ -60,6 +61,7 @@ class EditarSimulacaoActivity : com.radioterapia.ai.BaseActivity() {
         configurarSelecao(actMed, Linhas.deTexto(config.timeoutMedicos), true)
         configurarSelecao(actEq, Linhas.deTexto(config.equipamentos), false)
         configurarSelecao(actSit, Linhas.deTexto(config.sitiosLista), true)
+        configurarFracoes()
 
         carregarValoresAtuais(actMed, actEq, actSit)
 
@@ -144,12 +146,27 @@ class EditarSimulacaoActivity : com.radioterapia.ai.BaseActivity() {
                 findViewById<com.google.android.material.switchmaterial.SwitchMaterial>(R.id.swEsPrec).isChecked = reg.precaucaoContato
                 findViewById<com.google.android.material.switchmaterial.SwitchMaterial>(R.id.swEsAlergia).isChecked = reg.alergia == "SIM"
             }
+            findViewById<Spinner>(R.id.spEsFracoes).apply {
+                setSelection((reg?.fracoesMax ?: 0).coerceIn(0, 40))
+                isEnabled = true
+            }
             // A escolha anterior pode existir sem um Time-Out nativo.
             protocoloEscolhido = protocolo.orEmpty()
             desenharProtocolos()
             ligarCoresDosAlertas()
             findViewById<EditText>(R.id.edtEsObs).setText(obs)
+            findViewById<Button>(R.id.btnEsSalvar).isEnabled = true
         }
+    }
+
+    /** A mesma escolha opcional da finalização: posição 0 = não informar. */
+    private fun configurarFracoes() {
+        val itens = listOf(getString(R.string.fin_fracoes_nenhuma)) +
+            (1..40).map { getString(R.string.fin_fracoes_n, it) }
+        findViewById<Spinner>(R.id.spEsFracoes).adapter =
+            android.widget.ArrayAdapter(this, R.layout.item_seletor_spinner, itens).apply {
+                setDropDownViewResource(R.layout.item_seletor_opcao)
+            }
     }
 
     private var protocoloEscolhido: String = ""
@@ -231,6 +248,7 @@ class EditarSimulacaoActivity : com.radioterapia.ai.BaseActivity() {
         val prec = findViewById<com.google.android.material.switchmaterial.SwitchMaterial>(R.id.swEsPrec).isChecked
         val alergia = if (findViewById<com.google.android.material.switchmaterial.SwitchMaterial>(R.id.swEsAlergia).isChecked) "SIM" else ""
         val protocoloUi = protocoloEscolhido
+        val fracoesUi = findViewById<Spinner>(R.id.spEsFracoes).selectedItemPosition.coerceIn(0, 40)
         val obs = findViewById<EditText>(R.id.edtEsObs).text.toString().trim()
         val prog = findViewById<TextView>(R.id.txtEsProgresso)
         val btn = findViewById<Button>(R.id.btnEsSalvar)
@@ -256,21 +274,6 @@ class EditarSimulacaoActivity : com.radioterapia.ai.BaseActivity() {
                         ?: return@withContext false
                     // Mesma resolução da leitura, para gravar onde se lê.
                     val pasta = pastaDaSimulacao() ?: return@withContext false
-
-                    // LÊ ANTES DE GRAVAR, e não é ordem à toa.
-                    //
-                    // Registro tem NOVE campos; esta chamada passava SETE
-                    // posicionais, então fracoesMax e protocoloId caíam nos
-                    // defaults (0 e ""). A preservação existia logo abaixo —
-                    // relia o registro para reaproveitar as frações —, mas lia
-                    // DEPOIS desta gravação, ou seja, relia o zero que ela
-                    // acabara de escrever. O efeito é o que o comentário de lá
-                    // já descrevia e que continuou acontecendo: corrigir o nome
-                    // do médico apagava o número de frações, e o realce da
-                    // última fração sumia da folha sem ninguém ter pedido.
-                    val regAnterior = try {
-                        TimeOutStore.ler(pasta, numeroSimulacao)
-                    } catch (_: Exception) { null }
 
                     // Monta a lista de fotos da simulação para regenerar o PDF.
                     val fotos = mutableListOf<File>()
@@ -307,12 +310,8 @@ class EditarSimulacaoActivity : com.radioterapia.ai.BaseActivity() {
                         sexo = dadosPac?.sexo ?: "",
                         medicoAssistente = med
                     )
-                    // As frações vêm de regAnterior, lido ANTES da gravação lá em
-                    // cima. Antes havia aqui uma segunda leitura do disco com
-                    // este mesmo propósito, só que ela rodava depois do gravar e
-                    // por isso relia o zero que o gravar tinha acabado de
-                    // escrever. Uma leitura só, no lugar certo.
-                    val fracoesGravadas = regAnterior?.fracoesMax ?: 0
+                    // O valor carregado pode ser mantido, alterado ou removido.
+                    // A mesma escolha da tela vai para o PDF e para o registro.
                     // O QUE ESTA NA TELA MANDA. Antes so o valor gravado era
                     // reaproveitado, porque nao havia como muda-lo; agora que ha,
                     // reaproveita-lo ignoraria a escolha que o usuario acabou de
@@ -322,7 +321,7 @@ class EditarSimulacaoActivity : com.radioterapia.ai.BaseActivity() {
                         PdfBuilder.modeloExigeTimeOut(this@EditarSimulacaoActivity, protocoloGravado))
                         PdfBuilder.DadosTimeOut(med, sitio, risco, prec,
                             sim.rosto?.arquivoLocal, equip, alergia,
-                            fracoesGravadas) else null
+                            fracoesUi) else null
 
                     // Gravada na pasta do paciente: nome com iniciais.
                     val instante = System.currentTimeMillis()
@@ -341,7 +340,7 @@ class EditarSimulacaoActivity : com.radioterapia.ai.BaseActivity() {
                         protocoloId = protocoloGravado)
                     val registro = TimeOutStore.Registro(
                         true, med, sitio, risco, prec, equip, alergia,
-                        fracoesMax = fracoesGravadas, protocoloId = protocoloGravado)
+                        fracoesMax = fracoesUi, protocoloId = protocoloGravado)
                     if (!TimeOutStore.gravar(pasta, numeroSimulacao, registro) ||
                         !ObsStore.gravar(pasta, numeroSimulacao, obs) ||
                         !TimeOutStore.gravarProtocolo(pasta, numeroSimulacao, protocoloGravado)) {
@@ -373,7 +372,7 @@ class EditarSimulacaoActivity : com.radioterapia.ai.BaseActivity() {
                                   opcoes: List<String>, permiteDigitar: Boolean) {
         val itens = if (permiteDigitar) opcoes + getString(R.string.dd_type_other) else opcoes
         val adapter = object : android.widget.ArrayAdapter<String>(
-            this, android.R.layout.simple_dropdown_item_1line, itens) {
+            this, R.layout.item_seletor_opcao, itens) {
             override fun getFilter(): android.widget.Filter =
                 object : android.widget.Filter() {
                     override fun performFiltering(cs: CharSequence?) =

@@ -30,61 +30,75 @@ xmlns:app="http://schemas.android.com/apk/res-auto"
             android:textColor="@color/text_secondary" />
 
         <!-- Médico responsável -->
-        <TextView
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
+        <TextView style="@style/FieldLabel"
             android:layout_marginTop="16dp"
-            android:text="@string/team_medico_label"
-            android:textSize="12sp"
-            android:textColor="@color/text_primary" />
+            android:text="@string/team_medico_label" />
 
         <AutoCompleteTextView
             android:id="@+id/actEsMedico"
             android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:background="@drawable/bg_input_white"
+            android:layout_height="@dimen/fin_campo_altura"
+            android:background="@drawable/bg_seletor"
+            android:popupBackground="@drawable/bg_popup_seletor"
+            android:dropDownVerticalOffset="4dp"
             android:drawableEnd="@drawable/ic_dropdown_arrow"
-            android:padding="12dp"
-            android:textColor="#212121"
-            android:textSize="14sp" />
+            android:paddingStart="14dp"
+            android:paddingEnd="14dp"
+            android:textColor="@color/text_primary"
+            android:textSize="@dimen/fin_campo_texto" />
 
         <!-- Equipamento -->
-        <TextView
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
+        <TextView style="@style/FieldLabel"
             android:layout_marginTop="12dp"
-            android:text="@string/timeout_equip_label"
-            android:textSize="12sp"
-            android:textColor="@color/text_primary" />
+            android:text="@string/timeout_equip_label" />
 
         <AutoCompleteTextView
             android:id="@+id/actEsEquip"
             android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:background="@drawable/bg_input_white"
+            android:layout_height="@dimen/fin_campo_altura"
+            android:background="@drawable/bg_seletor"
+            android:popupBackground="@drawable/bg_popup_seletor"
+            android:dropDownVerticalOffset="4dp"
             android:drawableEnd="@drawable/ic_dropdown_arrow"
-            android:padding="12dp"
-            android:textColor="#212121"
-            android:textSize="14sp" />
+            android:paddingStart="14dp"
+            android:paddingEnd="14dp"
+            android:textColor="@color/text_primary"
+            android:textSize="@dimen/fin_campo_texto" />
 
         <!-- Sítio / Topografia -->
-        <TextView
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
+        <TextView style="@style/FieldLabel"
             android:layout_marginTop="12dp"
-            android:text="@string/sitio_topografia_label"
-            android:textSize="12sp"
-            android:textColor="@color/text_primary" />
+            android:text="@string/sitio_topografia_label" />
 
         <AutoCompleteTextView
             android:id="@+id/actEsSitio"
             android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:background="@drawable/bg_input_white"
+            android:layout_height="@dimen/fin_campo_altura"
+            android:background="@drawable/bg_seletor"
+            android:popupBackground="@drawable/bg_popup_seletor"
+            android:dropDownVerticalOffset="4dp"
             android:drawableEnd="@drawable/ic_dropdown_arrow"
-            android:padding="12dp"
-            android:textColor="#212121"
-            android:textSize="14sp" />
+            android:paddingStart="14dp"
+            android:paddingEnd="14dp"
+            android:textColor="@color/text_primary"
+            android:textSize="@dimen/fin_campo_texto" />
+
+        <TextView style="@style/FieldLabel"
+            android:layout_marginTop="12dp"
+            android:labelFor="@id/spEsFracoes"
+            android:text="@string/fin_fracoes_label" />
+
+        <!-- Desabilitado até carregar o valor desta simulação, para não gravar
+             o padrão "Não informar" enquanto o registro ainda está sendo lido. -->
+        <Spinner
+            android:id="@+id/spEsFracoes"
+            android:layout_width="match_parent"
+            android:layout_height="@dimen/fin_campo_altura"
+            android:background="@drawable/bg_seletor_spinner"
+            android:popupBackground="@drawable/bg_popup_seletor"
+            android:spinnerMode="dropdown"
+            android:dropDownVerticalOffset="4dp"
+            android:enabled="false" />
 
         <!--
             OS TRES ALERTAS, iguais aos da tela de confirmacao — mesmo controle e
@@ -207,29 +221,26 @@ xmlns:app="http://schemas.android.com/apk/res-auto"
         </LinearLayout>
 
         <!-- Observações -->
-        <TextView
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
+        <TextView style="@style/FieldLabel"
             android:layout_marginTop="14dp"
-            android:text="@string/fin_observation_label"
-            android:textSize="12sp"
-            android:textColor="@color/text_primary" />
+            android:text="@string/fin_observation_label" />
 
         <EditText
             android:id="@+id/edtEsObs"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:background="@drawable/bg_input_white"
+            android:background="@drawable/bg_seletor"
             android:gravity="top"
             android:hint="@string/fin_observation_hint"
             android:minLines="3"
-            android:padding="12dp"
-            android:textColor="#212121"
-            android:textColorHint="#9E9E9E"
-            android:textSize="14sp" />
+            android:padding="14dp"
+            android:textColor="@color/text_primary"
+            android:textColorHint="@color/text_tertiary"
+            android:textSize="@dimen/fin_campo_texto" />
 
         <Button
             android:id="@+id/btnEsSalvar"
+            android:enabled="false"
             android:layout_width="match_parent"
             android:layout_height="64dp"
             android:layout_marginTop="20dp"

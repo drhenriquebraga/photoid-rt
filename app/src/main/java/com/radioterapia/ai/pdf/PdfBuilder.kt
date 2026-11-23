@@ -584,8 +584,6 @@ object PdfBuilder {
         }
         val dados = item.dados
         val totalPaginas = ((fotos.size - 1) / FOTOS_POR_PAGINA + 1).coerceAtLeast(1)
-        val fonteFotos = fonteAntonPara(carregarFonteAnton(context), "$txtTitulo1 $txtTitulo2")
-            ?: Typeface.DEFAULT_BOLD
 
         // PRIMEIRA página desta simulação: TIME-OUT (quando configurado)
         if (item.timeOut != null) {
@@ -605,7 +603,7 @@ object PdfBuilder {
             val salvo = canvas.save()
             canvas.translate(margemExtraEsqPt, margemExtraTopoPt)
 
-            desenharCabecalhoCompleto(canvas, dados, logo, fonteTitulo = fonteFotos)
+            desenharCabecalhoCompleto(canvas, dados, logo)
 
             if (obsBandHeight > 0f) {
                 // ABAIXO da divisória, que agora fica em +FOLGA_DIVISORIA. Com
@@ -771,9 +769,8 @@ object PdfBuilder {
             val cv = page.canvas
             val papel = areaUtilPainel(largura, altura, recuo)
             val titulo = context.getString(R.string.pdf_ficha_tecnica)
-            val fonteTitulo = fonteAntonPara(carregarFonteAnton(context), titulo)
             val fimCabecalho = desenharCabecalhoInicial(cv, item.dados, logo, posicao, titulo,
-                papel.left, papel.right, papel.top, compactar = true, capa = true, fonteTitulo = fonteTitulo)
+                papel.left, papel.right, papel.top, compactar = true, capa = true)
             val campos = listOf(
                 txtToEquipamento to timeOut.equipamento,
                 txtToMedico to timeOut.medicoResponsavel.ifBlank { item.dados.medicoAssistente },
@@ -975,7 +972,7 @@ object PdfBuilder {
         cv: Canvas, dados: DadosCabecalho, logo: Bitmap?, posicao: Posicao?, titulo: String,
         esq: Float, dir: Float, topo: Float, semPaciente: Boolean = false, rosto: File? = null,
         avisos: List<AvisoRisco> = emptyList(), compactar: Boolean = false,
-        capa: Boolean = false, fonteTitulo: Typeface? = null
+        capa: Boolean = false
     ): Float {
         val faixaFim = topo + 40f
         val p = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -994,9 +991,9 @@ object PdfBuilder {
             p.textSize = 10f
             minOf(p.measureText(avisoNovaSim) + 12f, (dir - esq) * 0.42f)
         } else 0f
-        p.typeface = fonteTitulo ?: Typeface.DEFAULT_BOLD
+        p.typeface = Typeface.DEFAULT_BOLD
         p.color = if (compactar) Color.WHITE else Color.BLACK
-        p.textSize = if (capa) 27f else if (avisos.isEmpty()) 24f else 18f
+        p.textSize = if (avisos.isEmpty()) 24f else 18f
         val larguraTexto = p.measureText(titulo)
         val larguraTitulo = dir - esq - 2 * recuoTitulo - larguraAviso
         if (larguraTexto > larguraTitulo) p.textSize *= larguraTitulo / larguraTexto
@@ -1192,8 +1189,7 @@ object PdfBuilder {
         // — a folha ja esta dentro da ficha de radioterapia, e a segunda linha
         // so repetia o contexto.
         val y = if (!painel) {
-            val fonte = fonteAntonPara(carregarFonteAnton(context), txtRubTitulo) ?: Typeface.DEFAULT_BOLD
-            desenharCabecalhoCompleto(cv, dados, logo, txtRubTitulo, "", item.rubricarioSemPaciente, fonte)
+            desenharCabecalhoCompleto(cv, dados, logo, txtRubTitulo, "", item.rubricarioSemPaciente)
             MARGIN + headerHAtual + FOLGA_DIVISORIA + 16f
         } else {
             val topo = MARGIN + if (retrato) 0f else recuo
@@ -1904,12 +1900,11 @@ object PdfBuilder {
         val rotX = mL + 148f
         run {
             val titulo = context.getString(R.string.pdf_titulo_time_out)
-            val anton = fonteAntonPara(carregarFonteAnton(context), titulo)
             val tituloX = mL + 6f
             val pTitulo = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = Color.BLACK
-                typeface = anton ?: Typeface.DEFAULT_BOLD
-                textSize = if (anton != null) 24f else 19f
+                typeface = Typeface.DEFAULT_BOLD
+                textSize = 19f
                 val largura = measureText(titulo)
                 val larguraMax = rotX - tituloX - 8f
                 if (largura > larguraMax) textSize *= larguraMax / largura
@@ -2124,8 +2119,7 @@ object PdfBuilder {
     private fun desenharCabecalhoCompleto(canvas: Canvas, dados: DadosCabecalho, logo: Bitmap?,
                                           titulo1: String = txtTitulo1,
                                           titulo2: String = txtTitulo2,
-                                          semPaciente: Boolean = false,
-                                          fonteTitulo: Typeface) {
+                                          semPaciente: Boolean = false) {
         val totalW = PAGE_WIDTH - MARGIN * 2
         val colDirW = totalW * 0.30f
         val topo = MARGIN
@@ -2153,7 +2147,7 @@ object PdfBuilder {
          */
         val paintTitulo = Paint().apply {
             color = Color.parseColor("#333333"); textSize = 16f
-            isFakeBoldText = true; isAntiAlias = true; textAlign = Paint.Align.CENTER
+            typeface = Typeface.DEFAULT_BOLD; isAntiAlias = true
         }
         val linhasTitulo = if (titulo2.isBlank()) 1 else 2
         val capTitulo = alturaTintaTitulo(paintTitulo, titulo1)
@@ -2192,7 +2186,7 @@ object PdfBuilder {
         val rectDir = RectF(xDir, topo, xDir + colDirW, baseHeader)
 
         desenharLogoPadrao(canvas, logo, rectDir.right, logoTopo, colDirW * 0.95f)
-        desenharTituloPadrao(canvas, titulo1, titulo2, fonteTitulo, rectDir,
+        desenharTituloPadrao(canvas, titulo1, titulo2, rectDir,
             topoLivre, yIdsBase - capIds)
 
 
@@ -2207,19 +2201,12 @@ object PdfBuilder {
         canvas.drawLine(MARGIN, yLinha, PAGE_WIDTH - MARGIN, yLinha, paintLinha)
     }
 
-    private fun carregarFonteAnton(context: Context): Typeface? =
-        runCatching { Typeface.createFromAsset(context.assets, "fonts/anton_regular.ttf") }.getOrNull()
-
-    /** Anton cobre os títulos latinos. Os demais usam a fonte nativa do idioma. */
-    private fun fonteAntonPara(anton: Typeface?, titulo: String): Typeface? =
-        anton?.takeIf { titulo.all { letra -> letra.code <= 0x024F || letra == '’' } }
-
-    /** Os títulos terminam na mesma margem direita do logotipo. */
+    /** Fonte nativa da ficha; as duas linhas têm o mesmo corpo e terminam na margem do logo. */
     private fun desenharTituloPadrao(canvas: Canvas, titulo1: String, titulo2: String,
-                                     fonte: Typeface, coluna: RectF, topoLivre: Float, baseLivre: Float) {
+                                     coluna: RectF, topoLivre: Float, baseLivre: Float) {
         val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = 0xFF333333.toInt()
-            typeface = fonte
+            typeface = Typeface.DEFAULT_BOLD
             textAlign = Paint.Align.RIGHT
         }
         fun corpoQueCabe(texto: String, corpo: Float): Float {
@@ -2235,20 +2222,19 @@ object PdfBuilder {
             canvas.drawText(titulo1, coluna.right, baseDaTinta(paint, titulo1, topoLivre, baseLivre), paint)
             return
         }
-        val corpo1 = corpoQueCabe(titulo1, 18f)
-        val corpo2 = corpoQueCabe(titulo2, CORPO_TITULO_MAIOR)
-        paint.textSize = corpo1
+        // Uma tradução longa reduz o bloco inteiro: cada linha com um corpo
+        // diferente fazia "Fotos de posicionamento" parecer dois títulos.
+        val corpo = minOf(corpoQueCabe(titulo1, 16f), corpoQueCabe(titulo2, 16f))
+        paint.textSize = corpo
         val (cap1, desc1) = alturaDaTinta(paint, titulo1)
-        paint.textSize = corpo2
         val (cap2, desc2) = alturaDaTinta(paint, titulo2)
         val entreLinhas = 3f
         val alturaTinta = cap1 + desc1 + cap2 + desc2
         val escala = ((vao - FOLGA_TITULO - entreLinhas) / alturaTinta).coerceIn(0f, 1f)
         val altura = alturaTinta * escala + entreLinhas
         val base1 = topoLivre + (vao - altura) / 2f + cap1 * escala
-        paint.textSize = corpo1 * escala
+        paint.textSize = corpo * escala
         canvas.drawText(titulo1, coluna.right, base1, paint)
-        paint.textSize = corpo2 * escala
         canvas.drawText(titulo2, coluna.right, base1 + entreLinhas + (desc1 + cap2) * escala, paint)
     }
 
