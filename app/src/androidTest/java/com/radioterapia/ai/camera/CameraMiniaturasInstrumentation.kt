@@ -44,6 +44,7 @@ class CameraMiniaturasInstrumentation : Instrumentation() {
     private var remoteSnapshotFlow = false
     private var historyFlow = false
     private var fractionsFlow = false
+    private var historyPerformanceFlow = false
 
     override fun onCreate(arguments: Bundle?) {
         super.onCreate(arguments)
@@ -55,11 +56,23 @@ class CameraMiniaturasInstrumentation : Instrumentation() {
         remoteSnapshotFlow = arguments?.getString("remoteSnapshotFlow") == "true"
         historyFlow = arguments?.getString("historyFlow") == "true"
         fractionsFlow = arguments?.getString("fractionsFlow") == "true"
+        historyPerformanceFlow = arguments?.getString("historyPerformanceFlow") == "true"
         start()
     }
 
     override fun onStart() {
         val result = Bundle().apply { putInt("sdk", Build.VERSION.SDK_INT) }
+        if (historyPerformanceFlow) {
+            val code = try {
+                result.putString("history_performance_flow", HistoricoPerformanceInstrumentation(this).run())
+                Activity.RESULT_OK
+            } catch (error: Throwable) {
+                result.putString("error", Log.getStackTraceString(error))
+                Activity.RESULT_CANCELED
+            }
+            finish(code, result)
+            return
+        }
         // This opt-in path resolves view ids from the installed app. It can
         // therefore run against the previous APK as a negative control too.
         if (fractionsFlow) {

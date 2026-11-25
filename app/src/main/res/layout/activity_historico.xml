@@ -204,6 +204,14 @@ xmlns:app="http://schemas.android.com/apk/res-auto"
             android:padding="6dp"
             android:clipToPadding="false" />
 
+        <ProgressBar
+            android:id="@+id/progressoHistorico"
+            android:layout_width="40dp"
+            android:layout_height="40dp"
+            android:layout_gravity="center"
+            android:contentDescription="@string/loading"
+            android:visibility="gone" />
+
         <TextView
             android:id="@+id/txtHistoricoEmpty"
             android:layout_width="wrap_content"

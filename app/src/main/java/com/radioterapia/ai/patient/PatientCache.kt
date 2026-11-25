@@ -3,6 +3,7 @@ package com.radioterapia.ai.patient
 import android.content.Context
 import android.util.Log
 import com.radioterapia.ai.util.StorageLocal
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.text.Normalizer
@@ -39,12 +40,19 @@ class PatientCache internal constructor(private val arquivo: File) {
      */
     private var leituraFalhou = false
 
-    private val dados: JSONObject = lerCadastro(arquivo).let { (obj, falhou) ->
-        leituraFalhou = falhou
-        obj
-    }
+    private val trava = travaDoArquivo(arquivo)
+    private var dados = JSONObject()
+    private var baseGravada = JSONObject()
+    private var referenciasBase = emptyMap<String, JSONObject>()
 
-    init { migrar() }
+    init {
+        synchronized(trava) {
+            val (obj, falhou) = lerCadastro(arquivo)
+            leituraFalhou = falhou
+            atualizarSnapshot(obj)
+            migrar()
+        }
+    }
 
     /** Aplica os passos de migração pendentes, com backup por versão. */
     private fun migrar() {
@@ -249,8 +257,12 @@ class PatientCache internal constructor(private val arquivo: File) {
 
     /** Remove TODOS os registros (usado pela limpeza total da base). */
     fun removerTodosRegistros() {
-        chavesPacientes().forEach { dados.remove(it) }
-        salvar()
+        synchronized(trava) {
+            // Inclui cadastros acrescentados por outra tela desde a abertura.
+            salvar()
+            chavesPacientes().forEach { dados.remove(it) }
+            salvar()
+        }
     }
 
     /** Campos opcionais do cadastro (etiqueta virtual personalizada). */
@@ -537,18 +549,28 @@ class PatientCache internal constructor(private val arquivo: File) {
             val dirs = photos.listFiles()?.filter { it.isDirectory &&
                 !it.name.startsWith(".") && !it.name.startsWith("_") &&
                 !it.name.equals("BACKUP_ATUALIZACAO", true) } ?: return 0
-            val aliases = aliasesDeReirradiacao(dirs)
-            if (aliases.isNotEmpty()) {
-                if (!guardarBackupMigracao(SCHEMA_ATUAL)) return 0
-                for ((origem, destino, prontuario) in aliases) {
-                    val obj = dados.getJSONObject(origem)
-                    obj.put("prontuario", prontuario)
-                    if (dados.has(destino)) mesclarMesmaIdentidade(origem, destino) else {
-                        dados.put(destino, obj)
-                        dados.remove(origem)
+            if (aliasesDeReirradiacao(dirs).isNotEmpty()) {
+                synchronized(trava) {
+                    // A identificação pode ter sido editada desde o início do scan.
+                    // Revalidar e gravar a conciliação no mesmo trecho protegido;
+                    // a varredura das fotos abaixo continua fora do lock.
+                    if (!salvar() || leituraFalhou ||
+                        dados.optJSONObject(CHAVE_META)?.optInt("versao", 0) != SCHEMA_ATUAL) return 0
+                    val aliases = aliasesDeReirradiacao(dirs)
+                    if (aliases.isNotEmpty()) {
+                        if (!guardarBackupMigracao(SCHEMA_ATUAL)) return 0
+                        for ((origem, destino, prontuario) in aliases) {
+                            val obj = dados.getJSONObject(origem)
+                            obj.put("prontuario", prontuario)
+                            if (dados.has(destino)) mesclarMesmaIdentidade(origem, destino) else {
+                                dados.put(destino, obj)
+                                dados.remove(origem)
+                            }
+                        }
+                        if (!salvar()) return 0
+                        alterados += aliases.size
                     }
                 }
-                alterados += aliases.size
             }
             for (dir in dirs) {
                 val nome = StorageLocal.nomeDaPasta(dir.name)
@@ -820,16 +842,93 @@ class PatientCache internal constructor(private val arquivo: File) {
         return out
     }
 
-    private fun salvar() {
+    private fun salvar(): Boolean = synchronized(trava) {
         try {
-            if (leituraFalhou) {
-                // O ilegível fica guardado ao lado, para recuperação manual,
-                // e só então o cadastro deste objeto ocupa o lugar dele.
-                guardarIlegivel(arquivo)
+            val (lido, falhou) = lerCadastro(arquivo)
+            val atual = if (falhou) JSONObject(baseGravada.toString()) else lido
+            val mesclado = mesclarGravacao(atual)
+            if (falhou) guardarIlegivel(arquivo)
+            if ((!falhou && valoresIguais(atual, mesclado)) ||
+                gravarAtomico(arquivo, mesclado.toString(2))) {
+                atualizarSnapshot(mesclado)
                 leituraFalhou = false
+                true
+            } else false
+        } catch (_: Exception) { false }
+    }
+
+    private fun atualizarSnapshot(conteudo: JSONObject) {
+        dados = conteudo
+        baseGravada = JSONObject(conteudo.toString())
+        referenciasBase = conteudo.keys().asSequence().mapNotNull { chave ->
+            conteudo.optJSONObject(chave)?.let { chave to it }
+        }.toMap()
+    }
+
+    /** Aplica somente o que esta instância alterou, preservando outros escritores. */
+    private fun mesclarGravacao(atual: JSONObject): JSONObject {
+        val resultado = JSONObject(atual.toString())
+        val chaves = (baseGravada.keys().asSequence() + dados.keys().asSequence()).toSet()
+        for (chave in chaves) {
+            if (!dados.has(chave)) {
+                resultado.remove(chave)
+                continue
             }
-            gravarAtomico(arquivo, dados.toString(2))
-        } catch (_: Exception) { }
+            if (baseGravada.has(chave) && valoresIguais(baseGravada.opt(chave), dados.opt(chave))) continue
+
+            // Uma troca de nome transporta o mesmo objeto. Não inferir parentesco
+            // por nome/prontuário: isso voltaria a unir homônimos.
+            val origem = if (baseGravada.has(chave)) chave else
+                referenciasBase.entries.firstOrNull { (antiga, objeto) ->
+                    !dados.has(antiga) && objeto === dados.opt(chave)
+                }?.key ?: chave
+            // Uma edição antiga não ressuscita um cadastro removido em outra tela.
+            if (origem != CHAVE_META && baseGravada.has(origem) && !atual.has(origem)) continue
+
+            val local = dados.opt(chave)
+            if (local is JSONObject) {
+                // A chave histórica remove pontuação. Uma descoberta nova não
+                // pode misturar AB-1 com AB1 cadastrado por outra tela no intervalo.
+                val prontLocal = local.optString("prontuario", "").trim()
+                val prontAtual = atual.optJSONObject(chave)?.optString("prontuario", "")?.trim().orEmpty()
+                if (!baseGravada.has(chave) && origem == chave &&
+                    prontLocal.isNotBlank() && prontAtual.isNotBlank() && prontLocal != prontAtual) {
+                    Log.w("PatientCache", "history_merge identity_conflict: new record skipped")
+                    continue
+                }
+                resultado.put(chave, mesclarCampos(
+                    baseGravada.optJSONObject(origem) ?: JSONObject(), local,
+                    atual.optJSONObject(chave) ?: atual.optJSONObject(origem) ?: JSONObject()))
+            } else {
+                resultado.put(chave, local)
+            }
+        }
+        return resultado
+    }
+
+    private fun mesclarCampos(base: JSONObject, local: JSONObject, atual: JSONObject): JSONObject {
+        val resultado = JSONObject(atual.toString())
+        val campos = (base.keys().asSequence() + local.keys().asSequence()).toSet()
+        for (campo in campos) {
+            if (!local.has(campo)) {
+                resultado.remove(campo)
+                continue
+            }
+            val valor = local.opt(campo)
+            if (base.has(campo) && valoresIguais(base.opt(campo), valor)) continue
+            val existente = atual.opt(campo)
+            // Descobrir uma pasta não apaga identificação cadastrada durante o scan.
+            if (!base.has(campo) && atual.has(campo) &&
+                (valor == JSONObject.NULL || valor is String && valor.isBlank())) continue
+            when {
+                campo in CAMPOS_MONOTONICOS && valor is Number && existente is Number ->
+                    resultado.put(campo, maxOf(valor.toLong(), existente.toLong()))
+                valor is JSONObject && existente is JSONObject ->
+                    resultado.put(campo, mesclarCampos(base.optJSONObject(campo) ?: JSONObject(), valor, existente))
+                else -> resultado.put(campo, valor)
+            }
+        }
+        return resultado
     }
 
     /**
@@ -970,6 +1069,26 @@ class PatientCache internal constructor(private val arquivo: File) {
     }
 
     companion object {
+        private val travasPorArquivo = mutableMapOf<String, Any>()
+        private val CAMPOS_MONOTONICOS = setOf("simulacoes", "sessoes", "ultima_simulacao", "ultima_sessao")
+
+        private fun travaDoArquivo(arquivo: File): Any {
+            val caminho = try { arquivo.canonicalPath } catch (_: Exception) { arquivo.absolutePath }
+            return synchronized(travasPorArquivo) { travasPorArquivo.getOrPut(caminho) { Any() } }
+        }
+
+        private fun valoresIguais(a: Any?, b: Any?): Boolean {
+            if (a === b) return true
+            if (a is JSONObject && b is JSONObject) {
+                val chaves = a.keys().asSequence().toSet()
+                return chaves == b.keys().asSequence().toSet() && chaves.all { valoresIguais(a.opt(it), b.opt(it)) }
+            }
+            if (a is JSONArray && b is JSONArray) {
+                return a.length() == b.length() && (0 until a.length()).all { valoresIguais(a.opt(it), b.opt(it)) }
+            }
+            return a == b
+        }
+
         /**
          * Lê o cadastro. Devolve o objeto e se a leitura FALHOU num arquivo que
          * existe e tem conteúdo — caso em que o objeto vem vazio e quem chama
@@ -991,9 +1110,9 @@ class PatientCache internal constructor(private val arquivo: File) {
          * `writeText` direto, a leitura no meio da gravação via um arquivo vazio
          * e passava a tratar o aparelho como sem pacientes.
          */
-        internal fun gravarAtomico(arquivo: File, texto: String): Boolean {
+        internal fun gravarAtomico(arquivo: File, texto: String): Boolean = synchronized(travaDoArquivo(arquivo)) {
             val tmp = File(arquivo.parentFile, arquivo.name + ".tmp")
-            return try {
+            try {
                 java.io.FileOutputStream(tmp).use { saida ->
                     saida.write(texto.toByteArray(Charsets.UTF_8))
                     saida.fd.sync()

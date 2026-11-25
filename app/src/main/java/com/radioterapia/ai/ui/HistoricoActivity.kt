@@ -14,6 +14,10 @@ import com.radioterapia.ai.treatment.TreatmentActivity
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 
 /**
  * Listagem do histórico local de pacientes.
@@ -214,7 +218,13 @@ class HistoricoActivity : com.radioterapia.ai.BaseActivity() {
     private lateinit var txtEmpty: TextView
     private lateinit var txtCount: TextView
     private lateinit var edtBusca: android.widget.EditText
+    private var textoBuscaAplicado = ""
     private var adapter: HistoricoAdapter? = null
+    private val escopoLista = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var cargaLista: Job? = null
+    private var geracaoLista = 0
+    private var carregandoLista = false
+    private var quantidadeSalva = 20
 
     private var modoSelecao = false
     private var modoEdicao = false
@@ -228,6 +238,7 @@ class HistoricoActivity : com.radioterapia.ai.BaseActivity() {
 
     private lateinit var tratamento: com.radioterapia.ai.treatment.TreatmentListManager
     private var modoScanAtual = ""
+    private var termoScanPendente: String? = null
     private lateinit var scanLauncher: androidx.activity.result.ActivityResultLauncher<Intent>
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -238,6 +249,8 @@ class HistoricoActivity : com.radioterapia.ai.BaseActivity() {
         modoTratamento = intent.getBooleanExtra(EXTRA_MODO_TRATAMENTO, false)
         buscaSalva = savedInstanceState?.getString(ST_BUSCA) ?: ""
         rolagemSalva = savedInstanceState?.getParcelable(ST_ROLAGEM)
+        quantidadeSalva = savedInstanceState?.getInt(ST_QUANTIDADE, 20) ?: 20
+        filtroDataMs = savedInstanceState?.takeIf { it.containsKey(ST_DATA) }?.getLong(ST_DATA)
         modoHistoricoTrat = intent.getBooleanExtra(EXTRA_MODO_HISTORICO_TRAT, false)
         when {
             modoTratamento -> setToolbarTitle(getString(R.string.patients_in_treatment))
@@ -246,19 +259,41 @@ class HistoricoActivity : com.radioterapia.ai.BaseActivity() {
             modoEdicao -> setToolbarTitle("Editar pacientes")
         }
 
-        patientCache = PatientCache(this)
         tratamento = com.radioterapia.ai.treatment.TreatmentListManager(this)
         recycler = findViewById(R.id.recyclerHistorico)
+        recycler.layoutManager = LinearLayoutManager(this)
+        recycler.addOnScrollListener(object : RecyclerView.OnScrollListener() {
+            override fun onScrolled(view: RecyclerView, dx: Int, dy: Int) {
+                if (dy <= 0) return
+                val layout = view.layoutManager as? LinearLayoutManager ?: return
+                val atual = adapter ?: return
+                if (layout.findLastVisibleItemPosition() >= atual.itemCount - 5) view.post {
+                    if (adapter === atual && layout.findLastVisibleItemPosition() >= atual.itemCount - 5) {
+                        atual.carregarMais()
+                    }
+                }
+            }
+        })
         txtEmpty = findViewById(R.id.txtHistoricoEmpty)
         txtCount = findViewById(R.id.txtHistoricoCount)
         edtBusca = findViewById(R.id.edtBuscaPaciente)
         if (buscaSalva.isNotBlank()) edtBusca.setText(buscaSalva)
+        textoBuscaAplicado = edtBusca.text?.toString().orEmpty()
 
         // Busca incremental (filtra por nome/prontuário enquanto digita)
         edtBusca.addTextChangedListener(object : android.text.TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
             override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {
-                adapter?.filtrar(s?.toString() ?: "")
+                val query = s?.toString().orEmpty()
+                // O Android reaplica o texto ao restaurar a hierarquia. Repetir
+                // scrollToPosition(0) aqui invalidaria a âncora de rolagem salva.
+                if (query == textoBuscaAplicado) return
+                textoBuscaAplicado = query
+                rolagemSalva = null
+                quantidadeSalva = 20
+                if (termoScanPendente != s?.toString()) termoScanPendente = null
+                adapter?.filtrar(query)
+                recycler.scrollToPosition(0)
                 atualizarVazio()
             }
             override fun afterTextChanged(s: android.text.Editable?) {}
@@ -351,19 +386,23 @@ class HistoricoActivity : com.radioterapia.ai.BaseActivity() {
                 }
                 config.ordemHistoricoAsc = rgDir.checkedRadioButtonId == R.id.rbFiltroAsc
                 filtroDataMs = dataTemp
-                recarregar()
-                if (dataTemp != null) android.widget.Toast.makeText(this,
-                    getString(R.string.filtro_resultado, adapter?.itemCount ?: 0),
-                    android.widget.Toast.LENGTH_SHORT).show()
+                recarregar(mostrarResultadoFiltro = dataTemp != null, reiniciarRolagem = true)
             }
             .setNegativeButton(R.string.cancel, null)
             .show()
     }
 
     private fun atualizarVazio() {
-        val vazio = (adapter?.itemCount ?: 0) == 0
-        txtEmpty.visibility = if (vazio) View.VISIBLE else View.GONE
+        val total = adapter?.totalFiltrado ?: 0
+        val vazio = total == 0
+        txtEmpty.visibility = if (vazio && !carregandoLista) View.VISIBLE else View.GONE
         recycler.visibility = if (vazio) View.GONE else View.VISIBLE
+        findViewById<View>(R.id.progressoHistorico).visibility =
+            if (carregandoLista && vazio) View.VISIBLE else View.GONE
+        txtCount.text = if (carregandoLista && vazio) getString(R.string.loading)
+        else resources.getQuantityString(
+            if (modoTratamento) R.plurals.treatment_count_plural else R.plurals.patient_count_plural,
+            if (total == 0) 2 else total, total)
     }
 
     // ===== Scan (só na lista de tratamento): filtra; se sobrar 1, abre direto =====
@@ -385,13 +424,21 @@ class HistoricoActivity : com.radioterapia.ai.BaseActivity() {
                 return@registerForActivityResult
             }
             // Filtra a lista pelo termo lido
+            termoScanPendente = termo
             edtBusca.setText(termo)
-            val visiveis = adapter?.itensVisiveis() ?: emptyList()
-            if (visiveis.size == 1) {
-                abrirVisualizador(visiveis[0])  // achou 1 → abre direto as fotos
-            }
+            consumirScanPendente(concluido = cargaLista?.isActive != true)
             // senão, os resultados já estão filtrados na própria lista
         }
+    }
+
+    private fun consumirScanPendente(concluido: Boolean) {
+        val termo = termoScanPendente ?: return
+        if (edtBusca.text?.toString() != termo) { termoScanPendente = null; return }
+        val visiveis = adapter?.itensVisiveis().orEmpty()
+        if (visiveis.size == 1) {
+            termoScanPendente = null
+            abrirVisualizador(visiveis.single())
+        } else if (concluido) termoScanPendente = null
     }
 
     private fun iniciarScan() {
@@ -435,62 +482,85 @@ class HistoricoActivity : com.radioterapia.ai.BaseActivity() {
 
     override fun onResume() {
         super.onResume()
-        // Lê o que o sincronizador trouxe para PHOTOS (pacientes novos do servidor).
-        try { PatientCache(this).sincronizarComPastas(this) } catch (_: Exception) {}
-        recarregar()
+        recarregar(reconciliarPastas = true)
     }
 
-    private fun recarregar() {
-        // Preserva a posição da rolagem (ex.: ao clicar "Tratar" em vários pacientes)
-        val estadoRolagem = recycler.layoutManager?.onSaveInstanceState()
-        patientCache = PatientCache(this)
-        var pacientes = patientCache.dadosCadastrados()
-
-        // Filtro por DIA da simulação — pensado para o lote: dá para pegar todos
-        // os pacientes de uma data e mandar imprimir de uma vez.
-        filtroDataMs?.let { diaEscolhido ->
-            val ini = java.util.Calendar.getInstance().apply {
-                timeInMillis = diaEscolhido
-                set(java.util.Calendar.HOUR_OF_DAY, 0); set(java.util.Calendar.MINUTE, 0)
-                set(java.util.Calendar.SECOND, 0); set(java.util.Calendar.MILLISECOND, 0)
-            }.timeInMillis
-            val fim = ini + 24L * 60 * 60 * 1000
-            pacientes = pacientes.filter { it.ultimaSimulacao in ini until fim }
-        }
-
-        // Ordenação escolhida pelo usuário (campo + direção, ambos persistidos).
-        pacientes = when (config.ordemHistorico) {
-            "nome" -> pacientes.sortedBy { com.radioterapia.ai.util.StorageLocal.chaveNome(it.nome) }
-            "prontuario" -> pacientes.sortedBy { it.prontuario }
-            else -> pacientes.sortedBy { it.ultimaSimulacao }
-        }
-        if (!config.ordemHistoricoAsc) pacientes = pacientes.reversed()
-
-        // No modo "Pacientes em Tratamento", mostra só os que estão em tratamento.
-        if (modoTratamento) {
-            val emTrat = tratamento.chavesEmTratamento()
-            pacientes = pacientes.filter {
-                emTrat.contains(com.radioterapia.ai.util.StorageLocal.chaveNome(it.nome))
+    /** Mostra o cadastro primeiro; reconcilia as pastas locais sem bloquear os toques. */
+    private fun recarregar(
+        reconciliarPastas: Boolean = false,
+        mostrarResultadoFiltro: Boolean = false,
+        reiniciarRolagem: Boolean = false
+    ) {
+        val geracao = ++geracaoLista
+        cargaLista?.cancel()
+        carregandoLista = true
+        atualizarVazio()
+        cargaLista = escopoLista.launch {
+            try {
+                val (cache, dados) = withContext(Dispatchers.IO) {
+                    val cadastro = PatientCache(applicationContext)
+                    cadastro to cadastro.dadosCadastrados()
+                }
+                patientCache = cache
+                apresentar(dados, reiniciarRolagem)
+                carregandoLista = reconciliarPastas && dados.isEmpty()
+                atualizarVazio()
+                if (mostrarResultadoFiltro) android.widget.Toast.makeText(this@HistoricoActivity,
+                    getString(R.string.filtro_resultado, adapter?.totalFiltrado ?: 0),
+                    android.widget.Toast.LENGTH_SHORT).show()
+                if (reconciliarPastas) {
+                    val (atualizado, recentes) = withContext(Dispatchers.IO) {
+                        val cadastro = PatientCache(applicationContext)
+                        cadastro.sincronizarComPastas(applicationContext)
+                        val final = PatientCache(applicationContext)
+                        final to final.dadosCadastrados()
+                    }
+                    patientCache = atualizado
+                    if (recentes != dados) apresentar(recentes)
+                }
+            } catch (cancelada: CancellationException) {
+                throw cancelada
+            } catch (_: Exception) {
+                // Mantém os cards já disponíveis; o diagnóstico não inclui identidade.
+                android.util.Log.w("Historico", "Falha ao atualizar o cadastro local")
+            } finally {
+                if (geracao == geracaoLista) {
+                    carregandoLista = false
+                    atualizarVazio()
+                    consumirScanPendente(concluido = true)
+                }
             }
         }
+    }
 
-        txtCount.text = if (modoTratamento)
-            resources.getQuantityString(R.plurals.treatment_count_plural,
-                if (pacientes.isEmpty()) 2 else pacientes.size, pacientes.size)
-        else if (pacientes.isEmpty()) resources.getQuantityString(
-            R.plurals.patient_count_plural, 2, 0)  // força plural: "0 pacientes registrados"
-        else resources.getQuantityString(R.plurals.patient_count_plural, pacientes.size, pacientes.size)
-
-        if (pacientes.isEmpty()) {
-            txtEmpty.visibility = View.VISIBLE
-            recycler.visibility = View.GONE
-            adapter = null
-            return
+    private suspend fun apresentar(dados: List<PatientCache.DadosPaciente>, reiniciarRolagem: Boolean = false) {
+        val emTrat = tratamento.chavesEmTratamento()
+        val dia = filtroDataMs
+        val ordem = config.ordemHistorico
+        val crescente = config.ordemHistoricoAsc
+        val pacientes = withContext(Dispatchers.Default) {
+            var filtrados = dados
+            dia?.let { escolhido ->
+                val inicio = java.util.Calendar.getInstance().apply {
+                    timeInMillis = escolhido
+                    set(java.util.Calendar.HOUR_OF_DAY, 0); set(java.util.Calendar.MINUTE, 0)
+                    set(java.util.Calendar.SECOND, 0); set(java.util.Calendar.MILLISECOND, 0)
+                }
+                val ini = inicio.timeInMillis
+                inicio.add(java.util.Calendar.DAY_OF_MONTH, 1)
+                filtrados = filtrados.filter { it.ultimaSimulacao in ini until inicio.timeInMillis }
+            }
+            if (modoTratamento) filtrados = filtrados.filter {
+                com.radioterapia.ai.util.StorageLocal.chaveNome(it.nome) in emTrat
+            }
+            val ordenados = when (ordem) {
+                "nome" -> filtrados.map { com.radioterapia.ai.util.StorageLocal.chaveNome(it.nome) to it }
+                    .sortedBy { it.first }.map { it.second }
+                "prontuario" -> filtrados.sortedBy { it.prontuario }
+                else -> filtrados.sortedBy { it.ultimaSimulacao }
+            }
+            if (crescente) ordenados else ordenados.reversed()
         }
-        txtEmpty.visibility = View.GONE
-        recycler.visibility = View.VISIBLE
-        recycler.layoutManager = LinearLayoutManager(this)
-
         // PDF e impressora: disponíveis nas listas de tratamento e seleção.
         val mostrarPdf = modoSelecao || modoTratamento || modoHistoricoTrat
         val pdfHandler: ((PatientCache.DadosPaciente, android.widget.ImageView) -> Unit)? =
@@ -512,7 +582,7 @@ class HistoricoActivity : com.radioterapia.ai.BaseActivity() {
             // Histórico (tratamento OU simulação RT SIM): mesmo visual.
             // "Em tratamento" (cinza, sem ação) ou "Tratar" (azul) por paciente.
             tratProvider = { dados ->
-                if (tratamento.estaEmTratamento(dados.nome))
+                if (com.radioterapia.ai.util.StorageLocal.chaveNome(dados.nome) in emTrat)
                     getString(R.string.in_treatment_tag) to R.color.text_secondary
                 else getString(R.string.treat_action) to R.color.brand_primary
             }
@@ -525,8 +595,7 @@ class HistoricoActivity : com.radioterapia.ai.BaseActivity() {
             }
         }
 
-        adapter = HistoricoAdapter(pacientes, patientCache, pdfHandler, printHandler,
-            tratLabel, tratCor, tratClick, tratProvider) { dadosClicado ->
+        val aoClicar: (PatientCache.DadosPaciente) -> Unit = { dadosClicado ->
             fecharBusca()
             when {
                 modoSelecao || modoTratamento || modoHistoricoTrat -> {
@@ -551,12 +620,32 @@ class HistoricoActivity : com.radioterapia.ai.BaseActivity() {
                 }
             }
         }
+        val novoAdapter = withContext(Dispatchers.Default) {
+            HistoricoAdapter(pacientes, FonteCartoesHistoricoLocal(applicationContext, dados),
+                pdfHandler, printHandler, tratLabel, tratCor, tratClick, tratProvider, aoClicar)
+        }
+        // Captura depois da preparação: o usuário pode ter rolado ou marcado
+        // pacientes enquanto os índices eram montados em segundo plano.
+        val estadoRolagem = if (reiniciarRolagem) null else rolagemSalva
+            ?: recycler.layoutManager?.onSaveInstanceState()
+        val quantidade = if (reiniciarRolagem) 20 else maxOf(quantidadeSalva, adapter?.itemCount ?: 20)
+        val lote = adapter?.estaEmModoLote() == true
+        val selecionados = adapter?.selecionados().orEmpty()
+        adapter = novoAdapter
         recycler.adapter = adapter
-        recycler.layoutManager?.onRestoreInstanceState(estadoRolagem)
-        rolagemSalva?.let { recycler.layoutManager?.onRestoreInstanceState(it); rolagemSalva = null }
         // Reaplica o filtro de busca atual (mantém o texto ao voltar de telas)
         adapter?.filtrar(edtBusca.text?.toString() ?: "")
+        adapter?.garantirQuantidadeVisivel(quantidade)
+        if (lote) {
+            entrarModoLote()
+            adapter?.restaurarSelecao(selecionados)
+        }
+        if (estadoRolagem != null) recycler.layoutManager?.onRestoreInstanceState(estadoRolagem)
+        else if (reiniciarRolagem) recycler.scrollToPosition(0)
+        rolagemSalva = null
+        quantidadeSalva = 20
         atualizarVazio()
+        consumirScanPendente(concluido = false)
     }
 
     /** Alta: confirma e remove o paciente da lista de tratamento. */
@@ -668,12 +757,24 @@ class HistoricoActivity : com.radioterapia.ai.BaseActivity() {
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putString(ST_BUSCA, edtBusca.text?.toString() ?: "")
+        outState.putInt(ST_QUANTIDADE, adapter?.itemCount ?: quantidadeSalva)
+        filtroDataMs?.let { outState.putLong(ST_DATA, it) }
         recycler.layoutManager?.onSaveInstanceState()?.let { outState.putParcelable(ST_ROLAGEM, it) }
+    }
+
+    override fun onDestroy() {
+        geracaoLista++
+        termoScanPendente = null
+        escopoLista.cancel()
+        adapter?.liberar()
+        super.onDestroy()
     }
 
     companion object {
         private const val ST_BUSCA = "st_busca"
         private const val ST_ROLAGEM = "st_rolagem"
+        private const val ST_QUANTIDADE = "st_quantidade"
+        private const val ST_DATA = "st_data"
         const val EXTRA_MODO_EDICAO = "modo_edicao"
         const val EXTRA_MODO_TRATAMENTO = "modo_tratamento"
         const val EXTRA_MODO_HISTORICO_TRAT = "modo_historico_trat"

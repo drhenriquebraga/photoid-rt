@@ -44,7 +44,7 @@
 
         <TextView
             android:id="@+id/txtRecord"
-            android:layout_width="wrap_content"
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:textSize="@dimen/hist_sub_text"
             android:textColor="@color/text_secondary"
@@ -52,17 +52,19 @@
             android:layout_marginTop="2dp" />
 
         <TextView
-            android:id="@+id/txtBirth"
-            android:layout_width="wrap_content"
+            android:id="@+id/txtLast"
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:textSize="@dimen/hist_sub_text"
-            android:textColor="@color/text_secondary"
-            android:includeFontPadding="false" />
+            android:textSize="@dimen/hist_sub2_text"
+            android:textColor="@color/text_tertiary"
+            android:includeFontPadding="false"
+            android:layout_marginTop="1dp" />
 
         <TextView
-            android:id="@+id/txtLast"
-            android:layout_width="wrap_content"
+            android:id="@+id/txtEquipSitio"
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
+            android:minLines="1"
             android:textSize="@dimen/hist_sub2_text"
             android:textColor="@color/text_tertiary"
             android:includeFontPadding="false"

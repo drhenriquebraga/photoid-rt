@@ -101,7 +101,7 @@ object HistoricoDuplicadosInstrumentation {
                         for (position in patients.indices) {
                             val row = recycler.findViewHolderForAdapterPosition(position)?.itemView
                                 ?: error("History card $position not visible")
-                            check(row.findViewById<TextView>(R.id.txtBirth).text.contains(
+                            check(row.findViewById<TextView>(R.id.txtRecord).text.contains(
                                 if (patients[position].prontuario == "DEMO-100") "1980" else "1990"))
                         }
                     }
