@@ -45,6 +45,7 @@ class CameraMiniaturasInstrumentation : Instrumentation() {
     private var historyFlow = false
     private var fractionsFlow = false
     private var historyPerformanceFlow = false
+    private var retiredMicrophoneFlow = false
 
     override fun onCreate(arguments: Bundle?) {
         super.onCreate(arguments)
@@ -57,11 +58,23 @@ class CameraMiniaturasInstrumentation : Instrumentation() {
         historyFlow = arguments?.getString("historyFlow") == "true"
         fractionsFlow = arguments?.getString("fractionsFlow") == "true"
         historyPerformanceFlow = arguments?.getString("historyPerformanceFlow") == "true"
+        retiredMicrophoneFlow = arguments?.getString("retiredMicrophoneFlow") == "true"
         start()
     }
 
     override fun onStart() {
         val result = Bundle().apply { putInt("sdk", Build.VERSION.SDK_INT) }
+        if (retiredMicrophoneFlow) {
+            val code = try {
+                result.putString("retired_microphone_flow", RetiradaMicrofoneInstrumentation(this).run())
+                Activity.RESULT_OK
+            } catch (error: Throwable) {
+                result.putString("error", Log.getStackTraceString(error))
+                Activity.RESULT_CANCELED
+            }
+            finish(code, result)
+            return
+        }
         if (historyPerformanceFlow) {
             val code = try {
                 result.putString("history_performance_flow", HistoricoPerformanceInstrumentation(this).run())

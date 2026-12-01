@@ -20,16 +20,10 @@ class PatientLookup(private val context: Context) {
 
     private val cache = PatientCache(context)
 
-    /** Usada pela identificação inicial: uma geração inteira, ou o fallback local. */
+    /** Identificação inicial pelo CSV configurado, com histórico local como reserva. */
     internal suspend fun buscarCandidatos(etiqueta: CandidatosPaciente.Identidade): List<CandidatosPaciente.Candidato> {
         fun identidade(nome: String, nascimento: String, prontuario: String) =
             CandidatosPaciente.Identidade(nome, nascimento, prontuario)
-
-        BasePacientesInstitucional.paraConsulta(context)?.let { base ->
-            return CandidatosPaciente.buscar(etiqueta, base.pacientes().map {
-                identidade(it.nome, it.nascimento, it.prontuario)
-            })
-        }
 
         val nasc = CandidatosPaciente.nascimentoComparavel(etiqueta.nascimento)
         val dmy = nasc.replace("/", "")
@@ -53,22 +47,15 @@ class PatientLookup(private val context: Context) {
         if (prontuario.isBlank()) return Resultado.NaoEncontrado(emptyList())
 
         val dao = AppDatabase.get(context).patientDao()
-        val baseInstitucional = BasePacientesInstitucional.paraConsulta(context)
-
-        // Uma geração institucional válida é usada inteira. Misturar nela
-        // linhas de outra base poderia sugerir um prontuário de outro serviço.
-        val doCsv = if (baseInstitucional == null) dao.buscarPorProntuario(prontuario)
-                    else baseInstitucional.buscar(prontuario)?.paraSugestao()
+        val doCsv = dao.buscarPorProntuario(prontuario)
         if (doCsv == null) {
-            val similares = if (baseInstitucional == null) dao.buscarSimilarPorProntuario(prontuario)
-                            else baseInstitucional.sugerir(prontuario).map { it.paraSugestao() }
-            return Resultado.NaoEncontrado(similares)
+            return Resultado.NaoEncontrado(dao.buscarSimilarPorProntuario(prontuario))
         }
 
-        // A consulta por nome não migra a chave legada do PatientCache.
-        // Na base comum, um histórico de homônimo não confirma este registro.
+        // A consulta não migra a chave legada do PatientCache. Um homônimo de
+        // outro prontuário nunca confirma o registro retornado pelo CSV local.
         val doLocal = cache.obterDadosPaciente(doCsv.nome)
-            ?.takeIf { baseInstitucional == null || it.prontuario == doCsv.prontuario }
+            ?.takeIf { it.prontuario == doCsv.prontuario }
         if (doLocal == null) return Resultado.Encontrado(doCsv, divergencia = null)
 
         val divergencias = mutableListOf<Divergencia>()
@@ -85,14 +72,6 @@ class PatientLookup(private val context: Context) {
             divergencia = if (divergencias.isEmpty()) null else divergencias
         )
     }
-
-    private fun BasePacientesCsv.Paciente.paraSugestao(): PatientEntity = PatientEntity(
-        prontuario = prontuario,
-        nome = nome,
-        nomeSearch = CsvImporter.normalizarParaBusca(nome),
-        nascimento = nascimento,
-        syncTimestamp = 0L,
-    )
 
     private fun nomesIguais(a: String, b: String): Boolean {
         return CsvImporter.normalizarParaBusca(a) == CsvImporter.normalizarParaBusca(b)

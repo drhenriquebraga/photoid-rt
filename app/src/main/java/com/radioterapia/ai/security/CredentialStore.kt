@@ -52,12 +52,6 @@ class CredentialStore(context: Context) {
         prefs.edit().remove(KEY_SENHA).commit()
     }
 
-    internal fun obterChaveGroq(): String = prefs.getString(KEY_GROQ, "").orEmpty()
-
-    internal fun salvarChaveGroq(chave: String): Boolean = prefs.edit().putString(KEY_GROQ, chave).commit()
-
-    internal fun limparChaveGroq(): Boolean = prefs.edit().remove(KEY_GROQ).commit()
-
     // ---- Senhas dos perfis de sincronização, uma por perfil.
 
     /**
@@ -95,7 +89,6 @@ class CredentialStore(context: Context) {
 
     companion object {
         private const val KEY_SENHA = "smb_senha"
-        private const val KEY_GROQ = "voz_groq_chave"
         private const val PREFIXO_PERFIL = "sync_senha_"
     }
 }

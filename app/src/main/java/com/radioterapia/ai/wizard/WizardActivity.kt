@@ -310,8 +310,7 @@ class WizardActivity : com.radioterapia.ai.BaseActivity() {
             com.radioterapia.ai.util.StorageLocal.caminhoLegivel(this)
         // Manter padrão sugerido: usa PhotoID_RT na raiz (StorageLocal) e avança.
         v.findViewById<Button>(R.id.btnWizPastaPadrao).setOnClickListener {
-            if (!com.radioterapia.ai.BuildConfig.CONSULTA_VOZ &&
-                !com.radioterapia.ai.util.StorageLocal.temAcessoTotal()) {
+            if (!com.radioterapia.ai.util.StorageLocal.temAcessoTotal()) {
                 // Sem "Acesso a todos os arquivos" não dá para criar PhotoID_RT na raiz.
                 androidx.appcompat.app.AlertDialog.Builder(this)
                     .setTitle(R.string.storage_folder_label)
@@ -328,7 +327,6 @@ class WizardActivity : com.radioterapia.ai.BaseActivity() {
             mostrarPasso(passoAtual + 1)
         }
         val escolherPasta = v.findViewById<Button>(R.id.btnWizEscolherPastaFotos)
-        escolherPasta.visibility = if (com.radioterapia.ai.BuildConfig.CONSULTA_VOZ) View.GONE else View.VISIBLE
         escolherPasta.setOnClickListener {
             abrirSeletorPasta(pickPastaFotosLauncher)
         }
@@ -502,7 +500,7 @@ class WizardActivity : com.radioterapia.ai.BaseActivity() {
             }
             4 -> {
                 // Mesmo sem interação nos botões: garante o acesso à pasta padrão
-                if (!com.radioterapia.ai.BuildConfig.CONSULTA_VOZ && config.pastaBaseCustom.isBlank() &&
+                if (config.pastaBaseCustom.isBlank() &&
                     !com.radioterapia.ai.util.StorageLocal.temAcessoTotal()) {
                     com.radioterapia.ai.util.StorageLocal.pedirAcessoTotal(this)
                 } else {

@@ -113,13 +113,6 @@ class SyncPerfilActivity : BaseActivity() {
         spProt.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, protocolos)
         spProt.setSelection(protocolos.indexOfFirst { it.equals(p.protocolo, ignoreCase = true) }
             .coerceAtLeast(0))
-        spProt.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
-            override fun onItemSelected(parent: android.widget.AdapterView<*>?, v: View?,
-                                        pos: Int, id: Long) =
-                atualizarIntegracaoSpeech(tipos.getOrNull(spTipo.selectedItemPosition)?.first)
-
-            override fun onNothingSelected(parent: android.widget.AdapterView<*>?) {}
-        }
     }
 
     /**
@@ -144,15 +137,6 @@ class SyncPerfilActivity : BaseActivity() {
         ver(R.id.blocoCredenciais, tipo != PerfilSync.Tipo.SAF)
         ver(R.id.blocoCaminho, true)
         ver(R.id.blocoDireta, servidor || tipo == PerfilSync.Tipo.WEBDAV)
-        ver(R.id.blocoIntegracaoSpeech, tipo == PerfilSync.Tipo.SMB)
-        atualizarIntegracaoSpeech(tipo)
-    }
-
-    private fun atualizarIntegracaoSpeech(tipo: PerfilSync.Tipo?) {
-        val pos = findViewById<Spinner>(R.id.spSyncProtocolo).selectedItemPosition
-        val opcao = findViewById<CheckBox>(R.id.chkSyncIntegracaoSpeech)
-        opcao.isEnabled = PerfilSync.suportaIntegracaoSpeech(tipo, protocolos.getOrNull(pos))
-        if (!opcao.isEnabled) opcao.isChecked = false
     }
 
     private fun preencher(p: PerfilSync) {
@@ -167,7 +151,6 @@ class SyncPerfilActivity : BaseActivity() {
         findViewById<EditText>(R.id.edtSyncSenha).setText(store.senha(p.id))
         findViewById<EditText>(R.id.edtSyncCaminho).setText(p.caminhoRemoto)
         findViewById<CheckBox>(R.id.chkSyncDireta).isChecked = p.injecaoDireta
-        findViewById<CheckBox>(R.id.chkSyncIntegracaoSpeech).isChecked = p.usaIntegracaoSpeech()
         safUri = p.safUri
         findViewById<TextView>(R.id.txtSyncPastaSaf).text =
             if (safUri.isBlank()) getString(R.string.sync_no_folder)
@@ -194,8 +177,6 @@ class SyncPerfilActivity : BaseActivity() {
             dominio = txt(R.id.edtSyncDominio),
             caminhoRemoto = txt(R.id.edtSyncCaminho),
             injecaoDireta = findViewById<CheckBox>(R.id.chkSyncDireta).isChecked,
-            integracaoSpeech = PerfilSync.suportaIntegracaoSpeech(tipo, protocolo) &&
-                findViewById<CheckBox>(R.id.chkSyncIntegracaoSpeech).isChecked,
             safUri = safUri,
         )
     }

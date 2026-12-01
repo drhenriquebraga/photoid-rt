@@ -9,13 +9,8 @@ import com.hierynomus.smbj.SmbConfig
 import com.hierynomus.smbj.auth.AuthenticationContext
 import com.hierynomus.smbj.share.DiskShare
 import com.radioterapia.ai.AppConfig
-import com.radioterapia.ai.BuildConfig
-import com.radioterapia.ai.csv.BasePacientesInstitucional
 import com.radioterapia.ai.security.CredentialStore
 import com.radioterapia.ai.sync.PastaPacienteSmb
-import com.radioterapia.ai.sync.PerfilStore
-import com.radioterapia.ai.sync.SyncConfig
-import com.radioterapia.ai.sync.destino.DestinoSmb
 import com.radioterapia.ai.util.NomeArquivo
 import com.radioterapia.ai.util.StorageLocal
 import java.io.File
@@ -48,6 +43,14 @@ class TreatmentPhotoFetcher(private val context: Context) {
     private val config = AppConfig(context)
     private val credentials = CredentialStore(context)
     private val cacheDir = File(context.filesDir, "treatment_cache").apply { mkdirs() }
+
+    /** Arquivo comum de foto/PDF, independente de perfis de sincronização. */
+    private data class EntradaDocumento(
+        val nome: String,
+        val diretorio: Boolean,
+        val tamanho: Long,
+        val modificadoEm: Long = 0L,
+    )
 
     data class FotoInfo(
         val arquivoLocal: File,
@@ -122,7 +125,7 @@ class TreatmentPhotoFetcher(private val context: Context) {
         if (identidadeConfirmada) {
             if (nomePaciente.isBlank() || prontuario.isBlank()) return emptyList()
             val locais = buscarSimulacoesLocais(nomePaciente, prontuario, identidadeConfirmada = true)
-            val remotas = buscarScansConfirmados(nomePaciente, prontuario)
+            val remotas = buscarNoServidor(normalizarNome(nomePaciente), nomePaciente to prontuario)
             return (locais + remotas).groupBy(Simulacao::numeroSimulacao).values.map { grupo ->
                 val principal = grupo.first()
                 val fotos = grupo.flatMap(Simulacao::fotos).distinctBy { it.nomeOriginal.lowercase(Locale.ROOT) }
@@ -147,31 +150,6 @@ class TreatmentPhotoFetcher(private val context: Context) {
         if (identidadeConfirmada && (nome.isBlank() || prontuario.isBlank())) return emptyList()
         return buscarLocal(if (identidadeConfirmada) nome else normalizarNome(nome), prontuario,
             identidadeConfirmada, incluirSemFotos)
-    }
-
-    private fun buscarScansConfirmados(nome: String, prontuario: String): List<Simulacao> {
-        val store = PerfilStore(context)
-        val fontes = BasePacientesInstitucional.fontes(store.listar())
-        if (fontes.isEmpty()) return buscarNoServidor(normalizarNome(nome), nome to prontuario)
-        val perfil = fontes.singleOrNull()?.perfil ?: return emptyList()
-        if (!SyncConfig(context).ativo) return emptyList()
-        val institucional = BasePacientesInstitucional.paraPerfil(context, perfil)?.buscarParaRoteamento(prontuario)
-        if (institucional != null && (institucional.prontuario != prontuario ||
-                !PastaPacienteSmb.nomesEquivalentes(institucional.nome, nome))) return emptyList()
-        val destino = DestinoSmb(perfil, store.senha(perfil.id))
-        return try {
-            val pastas = destino.localizarPastasSpeech(nome, prontuario) as? PastaPacienteSmb.Resultado.Encontrada
-                ?: return emptyList()
-            if (!institucional?.pasta.isNullOrEmpty() && institucional?.pasta != pastas.pasta) return emptyList()
-            val fonte = listOf(perfil.id, perfil.host, perfil.portaEfetiva().toString(), perfil.share,
-                perfil.caminhoRemoto, perfil.usuario, perfil.dominio)
-            (listOf(pastas.pasta) + pastas.irmas).flatMap { pasta ->
-                montarConfirmadas(nome, prontuario, pasta, fonte, destino.listarDocumentosPaciente(pasta)) { arq, out ->
-                    destino.copiarDocumentoPaciente(pasta, arq, out)
-                }
-            }
-        } catch (_: Exception) { emptyList() }
-        finally { destino.fechar() }
     }
 
     private fun buscarNoServidor(nomeNorm: String, confirmada: Pair<String, String>? = null): List<Simulacao> {
@@ -220,7 +198,7 @@ class TreatmentPhotoFetcher(private val context: Context) {
                             val caminho = listOf(pastaBase, pasta).filter(String::isNotEmpty).joinToString("\\")
                             val arquivos = diskShare.list(caminho).mapNotNull { item ->
                                 if (item.fileAttributes.toLong() and 0x410L != 0L) return@mapNotNull null
-                                DestinoSmb.Entrada(item.fileName, false, item.endOfFile,
+                                EntradaDocumento(item.fileName, false, item.endOfFile,
                                     modificadoEm = item.lastWriteTime.toEpochMillis())
                             }
                             montarConfirmadas(nome, prontuario, pasta, fonte, arquivos) { arq, out ->
@@ -425,7 +403,7 @@ class TreatmentPhotoFetcher(private val context: Context) {
             if (doPaciente.isNotEmpty()) return doPaciente.sortedByDescending { it.timestampPrincipal }
         }
 
-        if (identidadeConfirmada || BuildConfig.CONSULTA_VOZ) return emptyList()
+        if (identidadeConfirmada) return emptyList()
         val pastaLocal = config.pastaBaseLocal.trimEnd('/')
         val baseDir = try {
             @Suppress("DEPRECATION")
@@ -563,8 +541,8 @@ class TreatmentPhotoFetcher(private val context: Context) {
     }
 
     private fun montarConfirmadas(nome: String, prontuario: String, pasta: String, fonte: List<String>,
-                                   entradas: List<DestinoSmb.Entrada>,
-                                   copiar: (DestinoSmb.Entrada, OutputStream) -> Long): List<Simulacao> {
+                                   entradas: List<EntradaDocumento>,
+                                   copiar: (EntradaDocumento, OutputStream) -> Long): List<Simulacao> {
         val validas = entradas.filter {
             !it.diretorio && !it.nome.startsWith(".") && PastaPacienteSmb.segmentoSeguro(it.nome) &&
                 it.tamanho in 1L..LIMITE_DOCUMENTO_CONFIRMADO
@@ -594,8 +572,8 @@ class TreatmentPhotoFetcher(private val context: Context) {
         runCatching { arquivo.canonicalFile == arquivo.absoluteFile }.getOrDefault(false)
 
     private fun salvarCacheConfirmado(fonte: List<String>, prontuario: String, pasta: String,
-                                       entrada: DestinoSmb.Entrada,
-                                       copiar: (DestinoSmb.Entrada, OutputStream) -> Long): File? {
+                                       entrada: EntradaDocumento,
+                                       copiar: (EntradaDocumento, OutputStream) -> Long): File? {
         val dir = File(cacheDir, chaveCacheConfirmado(fonte + listOf(prontuario, pasta))).apply { mkdirs() }
         val arquivo = File(dir, entrada.nome)
         if (entrada.modificadoEm > 0 && arquivo.isFile && arquivo.length() == entrada.tamanho &&
@@ -612,7 +590,7 @@ class TreatmentPhotoFetcher(private val context: Context) {
         } catch (_: Exception) { null }
     }
 
-    private fun copiarLegadoConfirmado(share: DiskShare, caminho: String, entrada: DestinoSmb.Entrada,
+    private fun copiarLegadoConfirmado(share: DiskShare, caminho: String, entrada: EntradaDocumento,
                                         saida: OutputStream): Long = share.openFile(
         caminho, EnumSet.of(com.hierynomus.msdtyp.AccessMask.GENERIC_READ), null,
         SMB2ShareAccess.ALL, SMB2CreateDisposition.FILE_OPEN,

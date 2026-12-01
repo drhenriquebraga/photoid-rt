@@ -2,8 +2,6 @@ package com.radioterapia.ai.sync
 
 import android.content.Context
 import com.radioterapia.ai.R
-import com.radioterapia.ai.csv.BasePacientesInstitucional
-import com.radioterapia.ai.sync.destino.DestinoSmb
 import com.radioterapia.ai.sync.destino.Destinos
 import com.radioterapia.ai.transfer.CopiaConfiguracao
 import com.radioterapia.ai.update.BackupPreAtualizacao
@@ -92,8 +90,6 @@ class MotorSync(private val context: Context) {
         REMOVIDO,
         /** Destino trocado: para sem marcar — o índice agora é do destino novo. */
         DESTINO_TROCADO,
-        /** Integração SPEECH alterada: o próximo envio precisa resolver a pasta de novo. */
-        ROTEAMENTO_TROCADO,
     }
 
     /**
@@ -296,9 +292,6 @@ class MotorSync(private val context: Context) {
         val destino = Destinos.criar(context, perfil, store.senha(perfil.id)) {
             System.currentTimeMillis() < fim && seguir() && vigenciaAtual() == Vigencia.VALE
         }
-        val baseInstitucional = if (perfil.usaIntegracaoSpeech()) {
-            BasePacientesInstitucional.paraPerfil(context, perfil)
-        } else null
         var enviados = 0
         var jaEstavam = 0
         var pendentes = 0
@@ -325,7 +318,7 @@ class MotorSync(private val context: Context) {
                     when (vigenciaAtual()) {
                         Vigencia.VALE -> {}
                         Vigencia.DESTINO_TROCADO -> return destinoTrocado(perfil, arquivos)
-                        Vigencia.DESATIVADO, Vigencia.REMOVIDO, Vigencia.ROTEAMENTO_TROCADO -> {
+                        Vigencia.DESATIVADO, Vigencia.REMOVIDO -> {
                             semRede = true
                             interrompido = true
                         }
@@ -343,20 +336,7 @@ class MotorSync(private val context: Context) {
                     continue
                 }
 
-                val r = if (destino is DestinoSmb && perfil.usaIntegracaoSpeech() &&
-                    a.emPhotos && a.pasta.isNotEmpty()) {
-                    val id = PastaPacienteSmb.identificar(a.pasta.substringBefore('/'))
-                    val cadastro = id?.let { baseInstitucional?.buscarParaRoteamento(it.prontuario) }
-                    if (id != null && cadastro != null &&
-                        (id.prontuario != cadastro.prontuario ||
-                            !PastaPacienteSmb.nomesEquivalentes(id.nome, cadastro.nome))) {
-                        DestinoSync.Resultado.falha(context.getString(R.string.speech_conflito))
-                    } else {
-                        destino.enviarPaciente(a.arquivo, a.pasta, a.nome, pastaInstitucional = cadastro?.pasta)
-                    }
-                } else {
-                    destino.enviar(a.arquivo, a.pasta, a.nome)
-                }
+                val r = destino.enviar(a.arquivo, a.pasta, a.nome)
                 when {
                     r.sucesso -> {
                         // Conferir e marcar num passo só, sob a trava da tela:
@@ -370,11 +350,6 @@ class MotorSync(private val context: Context) {
                         when (v) {
                             Vigencia.VALE -> enviados++
                             Vigencia.DESTINO_TROCADO -> return destinoTrocado(perfil, arquivos)
-                            Vigencia.ROTEAMENTO_TROCADO -> {
-                                pendentes++
-                                semRede = true
-                                interrompido = true
-                            }
                             Vigencia.DESATIVADO, Vigencia.REMOVIDO -> {
                                 enviados++
                                 semRede = true
@@ -408,7 +383,7 @@ class MotorSync(private val context: Context) {
         // "tudo enviado" ao destino novo, cujo índice foi zerado.
         when (vigenciaAtual()) {
             Vigencia.DESTINO_TROCADO -> return destinoTrocado(perfil, arquivos)
-            Vigencia.ROTEAMENTO_TROCADO, Vigencia.DESATIVADO, Vigencia.REMOVIDO -> interrompido = true
+            Vigencia.DESATIVADO, Vigencia.REMOVIDO -> interrompido = true
             else -> {}
         }
         // A parada pode ocorrer no último arquivo, dentro da transferência;
@@ -616,8 +591,7 @@ class MotorSync(private val context: Context) {
          *
          * Só os campos que dizem ONDE o arquivo cai. Nome, usuário, porta,
          * protocolo SMB e o próprio interruptor do perfil não mudam a pasta de
-         * destino, e trocá-los não faz o acervo subir de novo. Alterar a integração
-         * SPEECH também preserva o índice: só os próximos envios usam a nova regra.
+         * destino, e trocá-los não faz o acervo subir de novo.
          */
         internal fun mesmoDestino(a: PerfilSync, b: PerfilSync): Boolean =
             a.tipo == b.tipo && a.host == b.host && a.share == b.share &&
@@ -637,7 +611,6 @@ class MotorSync(private val context: Context) {
         internal fun vigencia(inicial: PerfilSync, atual: PerfilSync?): Vigencia = when {
             atual == null -> Vigencia.REMOVIDO
             !mesmoDestino(inicial, atual) -> Vigencia.DESTINO_TROCADO
-            inicial.usaIntegracaoSpeech() != atual.usaIntegracaoSpeech() -> Vigencia.ROTEAMENTO_TROCADO
             inicial.ativo && !atual.ativo -> Vigencia.DESATIVADO
             else -> Vigencia.VALE
         }
@@ -772,7 +745,12 @@ class MotorSync(private val context: Context) {
         internal fun semPrefixoPhotos(relativo: String): String =
             if (relativo.startsWith("PHOTOS/")) relativo.removePrefix("PHOTOS/") else relativo
 
-        /** O Microfone publica SPEECH e o exportador institucional publica a base comum. */
+        /**
+         * Mantém reservados os arquivos de outras aplicações que possam ter
+         * permanecido no armazenamento de versões anteriores. Retirar uma
+         * integração não autoriza reenviar seu acervo ou sobrescrever a base
+         * institucional com uma cópia local antiga.
+         */
         internal fun pastaEnviavel(perfil: PerfilSync, emPhotos: Boolean, pasta: String, nome: String = ""): Boolean {
             if (perfil.tipo != PerfilSync.Tipo.SMB) return true
             if (emPhotos) {

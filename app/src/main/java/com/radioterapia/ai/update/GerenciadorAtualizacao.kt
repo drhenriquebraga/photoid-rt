@@ -344,7 +344,6 @@ object GerenciadorAtualizacao {
      * Configurações, onde existe um humano esperando resposta agora.
      */
     fun checarEGravar(context: Context, forcado: Boolean = false): AtualizacaoRemota.Publicada? {
-        if (BuildConfig.CONSULTA_VOZ) return null
         val cfg = AppConfig(context)
         if (!forcado && !cfg.procurarAtualizacao) return null
         val agora = System.currentTimeMillis()

@@ -1266,7 +1266,7 @@ class MainActivity : BaseActivity() {
      * recusar, o app ainda funciona salvando na pasta interna do app.
      */
     private fun verificarAcessoArmazenamento() {
-        if (BuildConfig.CONSULTA_VOZ || android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.R) {
+        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.R) {
             com.radioterapia.ai.util.StorageLocal.garantirEstrutura(this); return
         }
         if (android.os.Environment.isExternalStorageManager()) {
@@ -2729,7 +2729,7 @@ class MainActivity : BaseActivity() {
         }
         private const val REQUEST_CODE_PERMISSIONS = 10
         private val REQUIRED_PERMISSIONS = mutableListOf(Manifest.permission.CAMERA).apply {
-            if (!BuildConfig.CONSULTA_VOZ && Build.VERSION.SDK_INT <= Build.VERSION_CODES.P) {
+            if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P) {
                 add(Manifest.permission.WRITE_EXTERNAL_STORAGE)
             }
         }.toTypedArray()

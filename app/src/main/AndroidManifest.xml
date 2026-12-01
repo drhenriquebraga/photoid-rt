@@ -35,8 +35,6 @@
          PhotoID_RT na RAIZ do armazenamento e gravar fotos + PDF. -->
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
 
-    <!-- Somente a variante piloto da consulta por voz declara microfone. -->
-
     <application
         android:name=".RadioterapiaApp"
         android:allowBackup="false"

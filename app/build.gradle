@@ -4,8 +4,6 @@ plugins {
     id 'com.google.devtools.ksp' version '1.9.20-1.0.14'
 }
 
-def consultaVozPiloto = providers.gradleProperty('consultaVozPiloto').orNull == 'true'
-
 android {
     namespace 'com.radioterapia.ai'
     compileSdk 34
@@ -14,11 +12,10 @@ android {
         applicationId "com.radioterapia.ai"
         minSdk 24
         targetSdk 34
-        versionCode 40
-        versionName "4.7.5"
+        versionCode 41
+        versionName "4.7.6"
         testInstrumentationRunner 'com.radioterapia.ai.camera.CameraMiniaturasInstrumentation'
         vectorDrawables.useSupportLibrary = true
-        buildConfigField 'boolean', 'CONSULTA_VOZ', 'false'
     }
 
     /*
@@ -71,20 +68,6 @@ android {
             // debug parecendo pronto para distribuir.
             if (temChave) signingConfig signingConfigs.release
         }
-        if (consultaVozPiloto) {
-            piloto {
-                initWith debug
-                applicationIdSuffix '.piloto'
-                versionNameSuffix '-painel-03'
-                matchingFallbacks = ['debug']
-                buildConfigField 'boolean', 'CONSULTA_VOZ', 'true'
-            }
-        }
-    }
-
-    if (consultaVozPiloto && providers.gradleProperty('testarConsultaVoz').orNull == 'true') {
-        testBuildType 'piloto'
-        defaultConfig.testInstrumentationRunner 'com.radioterapia.ai.voice.ConsultaVozInstrumentation'
     }
 
     buildFeatures {
@@ -141,12 +124,6 @@ android {
             // copyright; continua fora.
             excludes += ['META-INF/DEPENDENCIES']
         }
-    }
-}
-
-if (consultaVozPiloto) {
-    androidComponents.onVariants(androidComponents.selector().withBuildType('piloto')) { variant ->
-        variant.outputs.each { it.versionCode.set(38) }
     }
 }
 

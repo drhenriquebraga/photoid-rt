@@ -60,28 +60,39 @@ class PerfilSyncTest {
     }
 
     @Test
-    fun `perfil antigo deixa a integracao com Microfone RT desligada`() {
+    fun `perfil antigo sem chave retirada preserva os padroes SMB`() {
         val antigo = JSONObject().put("id", "abc123def456").put("nome", "SMB")
-        val perfil = PerfilSync.deJson(antigo)
-        assertFalse(perfil.paraJson().getBoolean("integracaoSpeech"))
+        val importado = PerfilSync.deJson(antigo)
+        assertEquals("SMB2", importado.protocolo)
+        assertTrue(importado.injecaoDireta)
+        assertFalse(importado.paraJson().has("integracaoSpeech"))
     }
 
     @Test
-    fun `integracao com Microfone RT sobrevive a exportacao e reimportacao`() {
-        val json = perfil(1L, "erro qualquer").paraJson().put("integracaoSpeech", true)
-        val exportado = PerfilSync.deJson(json).semEstado().paraJson().toString()
-        assertTrue(PerfilSync.deJson(JSONObject(exportado)).paraJson().getBoolean("integracaoSpeech"))
-    }
-
-    @Test
-    fun `perfil importado so ativa a integracao no SMB3`() {
-        val json = perfil(0L, "").paraJson().put("integracaoSpeech", true)
-        assertTrue(PerfilSync.deJson(json).usaIntegracaoSpeech())
-        for ((tipo, protocolo) in listOf("SMB" to "SMB1", "SMB" to "SMB2", "WEBDAV" to "SMB3")) {
-            val importado = PerfilSync.deJson(json.put("tipo", tipo).put("protocolo", protocolo))
-            assertFalse(importado.integracaoSpeech)
-            assertFalse(importado.usaIntegracaoSpeech())
+    fun `perfil legado ignora integracao retirada sem mudar destino ou seguranca`() {
+        for (protocolo in listOf("SMB1", "SMB2", "SMB3")) {
+            val original = perfil(1L, "erro qualquer").copy(protocolo = protocolo)
+            for (valor in listOf(true, false)) {
+                val legado = original.paraJson().put("integracaoSpeech", valor)
+                val importado = PerfilSync.deJson(legado)
+                assertEquals(original, importado)
+                assertTrue(importado.utilizavel())
+                assertTrue(MotorSync.mesmoDestino(original, importado))
+                assertEquals(MotorSync.Vigencia.VALE, MotorSync.vigencia(original, importado))
+                assertFalse(importado.paraJson().has("integracaoSpeech"))
+            }
         }
+    }
+
+    @Test
+    fun `exportar e reimportar perfil legado nao reativa a funcao retirada`() {
+        val original = perfil(1L, "erro qualquer")
+        val legado = original.paraJson().put("integracaoSpeech", true)
+        val exportado = PerfilSync.deJson(legado).semEstado().paraJson()
+        assertFalse(exportado.has("integracaoSpeech"))
+        val reimportado = PerfilSync.deJson(JSONObject(exportado.toString()))
+        assertEquals(original.semEstado(), reimportado)
+        assertFalse(reimportado.paraJson().has("integracaoSpeech"))
     }
 
     @Test

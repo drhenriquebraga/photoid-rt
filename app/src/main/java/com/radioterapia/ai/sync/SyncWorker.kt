@@ -132,7 +132,7 @@ class SyncWorker(context: Context, params: WorkerParameters) : Worker(context, p
         fun reprogramar(context: Context) {
             val cfg = SyncConfig(context)
             val wm = WorkManager.getInstance(context)
-            ReceberSmbWorker.reprogramar(cfg, wm)
+            ReceberSmbWorker.cancelarLegado(wm)
             if (!cfg.ativo) {
                 wm.cancelUniqueWork(PERIODICO)
                 wm.cancelUniqueWork(IMEDIATO)

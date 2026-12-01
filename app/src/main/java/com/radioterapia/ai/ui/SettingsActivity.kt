@@ -233,10 +233,6 @@ class SettingsActivity : com.radioterapia.ai.BaseActivity() {
             it.findViewById<Button>(R.id.btnChooseBackupFolder).setOnClickListener {
                 abrirSeletorPasta(seletorPastaBaseLauncher)
             }
-            if (com.radioterapia.ai.BuildConfig.CONSULTA_VOZ) {
-                it.findViewById<Button>(R.id.btnChooseBackupFolder).visibility = View.GONE
-                it.findViewById<Button>(R.id.btnResetBackupFolder).visibility = View.GONE
-            }
             it.findViewById<Button>(R.id.btnResetBackupFolder).setOnClickListener {
                 if (!com.radioterapia.ai.util.StorageLocal.temAcessoTotal()) {
                     androidx.appcompat.app.AlertDialog.Builder(this)
@@ -327,15 +323,6 @@ class SettingsActivity : com.radioterapia.ai.BaseActivity() {
 
             desenharPerfisSync()
             atualizarEstadoSync()
-        }
-
-        if (com.radioterapia.ai.BuildConfig.CONSULTA_VOZ) {
-            adicionarGrupo("🎙️", R.string.voice_settings_title, R.layout.group_voice_settings) {
-                it.findViewById<Button>(R.id.btnAbrirConfiguracaoVoz).setOnClickListener {
-                    startActivity(Intent().setClassName(this,
-                        "com.radioterapia.ai.voice.ConfigurarVozActivity"))
-                }
-            }
         }
 
         adicionarGrupo("📄", R.string.group_pdf, R.layout.group_pdf) {
@@ -457,9 +444,7 @@ class SettingsActivity : com.radioterapia.ai.BaseActivity() {
             it.findViewById<Button>(R.id.btnRestoreAll).setOnClickListener { confirmarRestaurarPadroes() }
         }
 
-        if (!com.radioterapia.ai.BuildConfig.CONSULTA_VOZ) {
-            adicionarGrupo("⬆️", R.string.group_update, R.layout.group_update) { montarAtualizacao(it) }
-        }
+        adicionarGrupo("⬆️", R.string.group_update, R.layout.group_update) { montarAtualizacao(it) }
 
         adicionarGrupo("ℹ️", R.string.group_about, R.layout.group_about) {
             it.findViewById<Button>(R.id.btnOpenAbout).setOnClickListener {

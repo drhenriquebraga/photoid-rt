@@ -16,7 +16,6 @@ import android.widget.ScrollView
 import android.widget.Spinner
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
-import com.radioterapia.ai.BuildConfig
 import com.radioterapia.ai.HomeActivity
 import com.radioterapia.ai.R
 import com.radioterapia.ai.i18n.LocaleManager
@@ -90,16 +89,13 @@ class ConsentActivity : AppCompatActivity() {
          *     alguem ter lido e concordado.
          * 6 - a integração SMB3 pode receber a base institucional e cópias
          *     recentes do Microfone RT na área privada do tablet.
+         *     Integração retirada em 30/11/2026. A redução do escopo de dados
+         *     não exige novo aceite nem invalida o consentimento já registrado.
          */
         const val VERSAO_TERMOS = 6
-        private fun versaoVigente(): Int = if (BuildConfig.CONSULTA_VOZ) 7 else VERSAO_TERMOS
+        private fun versaoVigente(): Int = VERSAO_TERMOS
 
-        internal fun textoDoFluxoPrincipal(context: Context, res: Int): String {
-            val texto = context.getString(res)
-            return if (BuildConfig.CONSULTA_VOZ) {
-                context.getString(R.string.consent_pilot_scope) + "\n\n" + texto
-            } else texto
-        }
+        internal fun textoDoFluxoPrincipal(context: Context, res: Int): String = context.getString(res)
 
         /**
          * O consentimento vigente cobre a versão ATUAL dos Termos?

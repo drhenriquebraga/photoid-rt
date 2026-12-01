@@ -63,19 +63,6 @@
                 android:focusable="true"
                 android:scaleType="fitCenter"
                 android:visibility="gone" />
-
-            <ImageButton
-                android:id="@+id/btnMenuNovaConsulta"
-                android:layout_width="48dp"
-                android:layout_height="48dp"
-                android:layout_marginStart="4dp"
-                android:background="?attr/selectableItemBackgroundBorderless"
-                android:contentDescription="@string/patient_new_voice_consultation"
-                android:enabled="false"
-                android:padding="12dp"
-                android:src="@drawable/ic_consulta_voz"
-                android:visibility="gone"
-                app:tint="@color/tint_consulta_voz" />
         </LinearLayout>
 
         <LinearLayout
@@ -609,72 +596,4 @@
             android:textAllCaps="false"
             android:textSize="14sp" />
     </LinearLayout>
-
-    <LinearLayout
-        android:id="@+id/layoutSpeechResumo"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_margin="6dp"
-        android:paddingStart="10dp"
-        android:paddingEnd="10dp"
-        android:background="@color/bg_card"
-        android:orientation="vertical"
-        android:visibility="gone">
-
-        <TextView
-            style="@style/SectionHeader"
-            android:layout_marginTop="6dp"
-            android:layout_marginBottom="2dp"
-            android:text="@string/speech_open" />
-
-        <TextView
-            android:id="@+id/txtSpeechEstado"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:textColor="@color/text_secondary"
-            android:textSize="14sp" />
-
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:orientation="horizontal">
-
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/btnRegistrosSpeech"
-                style="@style/ButtonSecondary"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:layout_marginEnd="4dp"
-                android:minHeight="48dp"
-                android:text="@string/speech_local_open"
-                android:textAllCaps="false"
-                android:textSize="14sp" />
-
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/btnServidorSpeech"
-                style="@style/ButtonSecondary"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:layout_marginEnd="4dp"
-                android:minHeight="48dp"
-                android:text="@string/speech_server_open"
-                android:textAllCaps="false"
-                android:textSize="14sp" />
-
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/btnCopiarSpeech"
-                style="@style/ButtonSecondary"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:minHeight="48dp"
-                android:text="@string/speech_copy_recent"
-                android:textAllCaps="false"
-                android:textSize="14sp" />
-
-        </LinearLayout>
-    </LinearLayout>
-
 </LinearLayout>

@@ -186,7 +186,7 @@ class MotorSyncRegrasTest {
     }
 
     @Test
-    fun `SPEECH dentro de paciente fica reservado ao Microfone no SMB`() {
+    fun `acervo SPEECH legado dentro de paciente nao e reenviado no SMB`() {
         val smb = PerfilSync("smb", "Servidor")
         val webdav = smb.copy(tipo = PerfilSync.Tipo.WEBDAV)
         val speech = "PACIENTE TESTE - 001/SPEECH [2026-11-07]/SESSAO_X"
@@ -203,16 +203,6 @@ class MotorSyncRegrasTest {
         assertTrue(m.pastaEnviavel(smb, false, "DATABASE", "outra_base.csv"))
         assertTrue(m.pastaEnviavel(smb, false, "EXPORT/DATABASE", "base_pacientes.csv"))
         assertTrue(m.pastaEnviavel(smb.copy(tipo = PerfilSync.Tipo.SAF), false, "DATABASE", "base_pacientes.csv"))
-    }
-
-    @Test
-    fun `mudar integracao SPEECH interrompe a rodada SMB sem trocar o destino`() {
-        val antes = PerfilSync("smb", "Servidor", protocolo = "SMB3")
-        val depois = antes.copy(integracaoSpeech = true)
-        assertTrue(m.mesmoDestino(antes, depois))
-        val vigencia = m.vigencia(antes, depois)
-        assertEquals(MotorSync.Vigencia.ROTEAMENTO_TROCADO, vigencia)
-        assertFalse(m.podeMarcar(vigencia))
     }
 
     // ---------- ordem ----------

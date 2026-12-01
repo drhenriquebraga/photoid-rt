@@ -29,9 +29,9 @@ class DestinoSmbTest {
     // Exercita a fronteira que envolve abrir/escrever/fechar o arquivo no adaptador.
     private fun enviar(destino: DestinoSmb, transferencia: () -> DestinoSync.Resultado): DestinoSync.Resultado =
         DestinoSmb::class.java.getDeclaredMethod("resultadoEnvio", LogConexao::class.java,
-            Boolean::class.javaPrimitiveType, Function0::class.java).let {
+            Function0::class.java).let {
             it.isAccessible = true
-            it.invoke(destino, null, false, transferencia) as DestinoSync.Resultado
+            it.invoke(destino, null, transferencia) as DestinoSync.Resultado
         }
 
     private fun queda(): Exception = SMBRuntimeException(TransportException(ExecutionException(

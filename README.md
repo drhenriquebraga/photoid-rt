@@ -174,29 +174,6 @@ does not flood the server with identical copies.
 There is no destination of ours anywhere in this. The app has no server, and the
 authors receive no copy.
 
-## Microfone RT integration
-
-From 4.7.0, enable **Integrate with Microfone RT** on the SMB3 profile that
-points to the same institutional root as Microfone RT. The optional integration
-requires encrypted SMB3 and permissions to list and read that root and its
-patient folders. With the synchronization master switch enabled, the app
-receives records for all patients in the root on a separate periodic schedule.
-
-The app copies published SPEECH sessions from the last six calendar months
-into private tablet storage. The date in `SPEECH [YYYY-MM-DD]` determines the
-window. Text, photos, OCR and PDFs can be opened from the patient's
-summary. Legacy audio files stay on the server. Updating a single patient from the summary gives that patient's files
-priority. Receiving uses batches and leaves free space on the tablet, so a
-large first copy can span several rounds.
-
-The shared directory contract uses the institutional `DATABASE/base_pacientes.csv`
-under the same SMB root. The institution publishes a complete UTF-8 file with the header
-`NOME;PRONTUARIO;NASCIMENTO;PASTA_PACIENTE`. The birth date uses `YYYY-MM-DD`
-when present. An empty folder field is a valid record without a folder binding.
-Only the institutional exporter publishes this file. PhotoID RT validates a
-new version before replacing its private copy, and keeps the latest valid
-version if the server is offline or the file fails validation.
-
 ## Languages
 
 Twelve, all complete: Portuguese, English, Spanish, French, German, Italian,

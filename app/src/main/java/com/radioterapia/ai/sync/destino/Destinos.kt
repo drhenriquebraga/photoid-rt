@@ -1,7 +1,6 @@
 package com.radioterapia.ai.sync.destino
 
 import android.content.Context
-import com.radioterapia.ai.R
 import com.radioterapia.ai.sync.DestinoSync
 import com.radioterapia.ai.sync.PerfilSync
 
@@ -18,7 +17,7 @@ object Destinos {
     fun criar(context: Context, perfil: PerfilSync, senha: String,
               continuar: () -> Boolean = { true }): DestinoSync =
         when (perfil.tipo) {
-            PerfilSync.Tipo.SMB -> DestinoSmb(perfil, senha, context.getString(R.string.speech_conflito), continuar)
+            PerfilSync.Tipo.SMB -> DestinoSmb(perfil, senha, continuar)
             PerfilSync.Tipo.WEBDAV -> DestinoWebDav(perfil, senha)
             PerfilSync.Tipo.FTP -> DestinoFtp(perfil, senha)
             PerfilSync.Tipo.SFTP -> DestinoSftp(perfil, senha)

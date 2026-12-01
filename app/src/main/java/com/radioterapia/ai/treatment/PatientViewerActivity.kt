@@ -1,12 +1,8 @@
 package com.radioterapia.ai.treatment
 
 import android.app.AlertDialog
-import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.graphics.BitmapFactory
-import android.net.ConnectivityManager
-import android.net.Network
-import android.net.NetworkCapabilities
 import android.os.Bundle
 import android.view.View
 import android.widget.AdapterView
@@ -20,15 +16,11 @@ import android.widget.ProgressBar
 import android.widget.Spinner
 import android.widget.TextView
 import androidx.viewpager2.widget.ViewPager2
-import com.radioterapia.ai.BuildConfig
 import com.radioterapia.ai.MainActivity
 import com.radioterapia.ai.R
-import com.radioterapia.ai.voice.ConsultaVozDisponibilidade
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
@@ -58,13 +50,6 @@ class PatientViewerActivity : com.radioterapia.ai.BaseActivity() {
     private val menuConfirmado get() = intent.getBooleanExtra(MainActivity.EXTRA_PACIENTE_CONFIRMADO, false)
     private val nascimentoConfirmado get() = intent.getStringExtra(EXTRA_NASCIMENTO).orEmpty()
     private var leituraFotos: Job? = null
-    private var pingConsultaVoz: Job? = null
-    private var btnConsultaVoz: ImageButton? = null
-    private var resumoEmPrimeiroPlano = false
-    private val conectividadeVoz by lazy { getSystemService(ConnectivityManager::class.java) }
-    private var callbackRedeVoz: ConnectivityManager.NetworkCallback? = null
-    private var redeVoz: Network? = null
-    private var redeVozValidada = false
     private val patientCache by lazy { com.radioterapia.ai.patient.PatientCache(this) }
 
     private lateinit var txtNome: TextView
@@ -89,13 +74,6 @@ class PatientViewerActivity : com.radioterapia.ai.BaseActivity() {
     private lateinit var txtOrigem: TextView
     private lateinit var btnAbrirPdf: ImageButton
     private lateinit var txtViewerPaciente: TextView
-    private lateinit var painelSpeech: View
-    private lateinit var txtSpeechEstado: TextView
-    private lateinit var btnRegistrosSpeech: View
-    private lateinit var btnServidorSpeech: View
-    private lateinit var btnCopiarSpeech: View
-    private lateinit var dialogoSpeech: ConsultaSpeechDialog
-    private var estadoSpeech = ConsultaSpeech.Disponibilidade(false, emptyList())
 
     private var simulacoes: List<TreatmentPhotoFetcher.Simulacao> = emptyList()
     private var simulacaoAtual: TreatmentPhotoFetcher.Simulacao? = null
@@ -145,19 +123,6 @@ class PatientViewerActivity : com.radioterapia.ai.BaseActivity() {
         txtOrigem = findViewById(R.id.txtPvOrigem)
         btnAbrirPdf = findViewById(R.id.btnAbrirPdf)
         txtViewerPaciente = findViewById(R.id.txtViewerPaciente)
-        dialogoSpeech = ConsultaSpeechDialog(this)
-        painelSpeech = findViewById(R.id.layoutSpeechResumo)
-        txtSpeechEstado = findViewById(R.id.txtSpeechEstado)
-        btnRegistrosSpeech = findViewById<View>(R.id.btnRegistrosSpeech).apply {
-            setOnClickListener { dialogoSpeech.abrirLocais(estadoSpeech.locais) }
-        }
-        btnServidorSpeech = findViewById<View>(R.id.btnServidorSpeech).apply {
-            setOnClickListener { dialogoSpeech.abrir(nomePaciente, prontuario) }
-        }
-        btnCopiarSpeech = findViewById<View>(R.id.btnCopiarSpeech).apply {
-            setOnClickListener { dialogoSpeech.copiar(nomePaciente, prontuario, ::consultarEstadoSpeech) }
-        }
-
         txtNome.text = nomePaciente
         txtMeta.text = if (prontuario.isNotBlank())
             getString(R.string.viewer_record, prontuario) else ""
@@ -172,114 +137,18 @@ class PatientViewerActivity : com.radioterapia.ai.BaseActivity() {
 
     override fun onResume() {
         super.onResume()
-        resumoEmPrimeiroPlano = true
-        atualizarPingConsultaVoz()
         carregarFotos()
-        consultarEstadoSpeech()
-    }
-
-    override fun onPause() {
-        resumoEmPrimeiroPlano = false
-        atualizarPingConsultaVoz()
-        super.onPause()
     }
 
     override fun onStop() {
         leituraFotos?.cancel()
-        dialogoSpeech.fechar()
         super.onStop()
     }
 
-    override fun onDestroy() {
-        dialogoSpeech.destruir()
-        super.onDestroy()
-    }
-
-    private fun consultarEstadoSpeech() {
-        if (nomePaciente.isBlank() || prontuario.isBlank()) return
-        dialogoSpeech.verificarDisponibilidade(nomePaciente, prontuario) {
-            estadoSpeech = it
-            atualizarPainelSpeech()
-        }
-    }
-
-    private fun atualizarPainelSpeech() {
+    private fun atualizarAcoesResumo() {
         val noResumo = blocoAtual == BLOCO_RESUMO || layoutVazio.visibility == View.VISIBLE
         if (menuConfirmado) findViewById<View>(R.id.layoutAcoesMenuPaciente).visibility =
             if (noResumo) View.VISIBLE else View.GONE
-        atualizarPingConsultaVoz()
-        val temCopia = estadoSpeech.locais.isNotEmpty()
-        val online = estadoSpeech.online
-        painelSpeech.visibility = if (noResumo && (temCopia || online)) View.VISIBLE else View.GONE
-        txtSpeechEstado.text = estadoSpeech.ultimaData?.let { getString(R.string.speech_local_latest, it) }
-            ?: getString(R.string.speech_local_empty)
-        btnRegistrosSpeech.visibility = if (temCopia) View.VISIBLE else View.GONE
-        btnServidorSpeech.visibility = if (online) View.VISIBLE else View.GONE
-        btnCopiarSpeech.visibility = if (online) View.VISIBLE else View.GONE
-    }
-
-    private fun atualizarPingConsultaVoz() {
-        val botao = btnConsultaVoz ?: return
-        val menu = findViewById<View>(R.id.layoutAcoesMenuPaciente)
-        if (!resumoEmPrimeiroPlano || menu.visibility != View.VISIBLE) {
-            pingConsultaVoz?.cancel()
-            pingConsultaVoz = null
-            val callback = callbackRedeVoz
-            callbackRedeVoz = null
-            if (callback != null) runCatching { conectividadeVoz?.unregisterNetworkCallback(callback) }
-            botao.isEnabled = false
-            return
-        }
-        if (callbackRedeVoz != null || pingConsultaVoz?.isActive == true) return
-        val conectividade = conectividadeVoz ?: return
-        val callback = object : ConnectivityManager.NetworkCallback() {
-            override fun onAvailable(network: Network) = atualizarNaTela(disponivel = network)
-            override fun onLost(network: Network) = atualizarNaTela(perdida = network)
-            override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) = atualizarNaTela()
-
-            private fun atualizarNaTela(disponivel: Network? = null, perdida: Network? = null) {
-                runOnUiThread {
-                    if (callbackRedeVoz === this) atualizarEstadoRedeVoz(disponivel, perdida)
-                }
-            }
-        }
-        try {
-            conectividade.registerDefaultNetworkCallback(callback)
-            callbackRedeVoz = callback
-        } catch (_: RuntimeException) {
-            // Sem callback do sistema, a checagem periódica continua disponível.
-        }
-        atualizarEstadoRedeVoz(inicial = true)
-    }
-
-    private fun atualizarEstadoRedeVoz(disponivel: Network? = null, perdida: Network? = null,
-                                       inicial: Boolean = false) {
-        val botao = btnConsultaVoz ?: return
-        val conectividade = conectividadeVoz ?: return
-        val rede = (disponivel ?: conectividade.activeNetwork)?.takeUnless { it == perdida }
-        val validada = rede?.let {
-            conectividade.getNetworkCapabilities(it)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
-        } == true
-        val mudou = rede != redeVoz || validada != redeVozValidada
-        if (!inicial && !mudou) return
-        redeVoz = rede
-        redeVozValidada = validada
-        if (!inicial) ConsultaVozDisponibilidade.invalidar()
-        pingConsultaVoz?.cancel()
-        pingConsultaVoz = null
-        botao.isEnabled = false
-        if (rede == null && callbackRedeVoz != null) return
-
-        val contexto = applicationContext
-        pingConsultaVoz = CoroutineScope(Dispatchers.Main.immediate).launch {
-            // onAvailable e onCapabilitiesChanged podem chegar juntos na troca de rede.
-            if (!inicial) delay(600L)
-            while (isActive) {
-                botao.isEnabled = ConsultaVozDisponibilidade.disponivelRecentemente(contexto)
-                botao.isEnabled = withContext(Dispatchers.IO) { ConsultaVozDisponibilidade.verificar(contexto) }
-                delay(60_000L)
-            }
-        }
     }
 
     // C6/M2: a Activity é recriada ao girar; sem isto o carrossel voltava
@@ -324,26 +193,6 @@ class PatientViewerActivity : com.radioterapia.ai.BaseActivity() {
         }.joinToString(" · ")
         findViewById<TextView>(R.id.txtPvVazio).setText(R.string.patient_no_simulation)
         findViewById<View>(R.id.btnMenuIniciarSimulacao).setOnClickListener { resimularPaciente() }
-        if (BuildConfig.CONSULTA_VOZ && nomePaciente.isNotBlank() && prontuario.isNotBlank()) {
-            btnConsultaVoz = findViewById<ImageButton>(R.id.btnMenuNovaConsulta).apply {
-                visibility = View.VISIBLE
-                isEnabled = false
-                setOnClickListener {
-                    if (!ConsultaVozDisponibilidade.disponivelRecentemente(applicationContext)) {
-                        isEnabled = false
-                        atualizarEstadoRedeVoz(inicial = true)
-                        return@setOnClickListener
-                    }
-                    val destino = Intent().setClassName(this@PatientViewerActivity,
-                        "com.radioterapia.ai.voice.ConsultaVozActivity")
-                        .putExtra(EXTRA_NOME, nomePaciente).putExtra(EXTRA_PRONTUARIO, prontuario)
-                        .putExtra(EXTRA_NASCIMENTO, nascimento)
-                    try { startActivity(destino) } catch (_: ActivityNotFoundException) {
-                        Toast.makeText(this@PatientViewerActivity, R.string.error, Toast.LENGTH_SHORT).show()
-                    }
-                }
-            }
-        }
         val etiqueta = MainActivity.etiquetaDoCache(this,
             intent.getStringExtra(MainActivity.EXTRA_ETIQUETA_CONFIRMADA).orEmpty())
         if (etiqueta != null) {
@@ -366,7 +215,7 @@ class PatientViewerActivity : com.radioterapia.ai.BaseActivity() {
                 }
             }
         }
-        atualizarPainelSpeech()
+        atualizarAcoesResumo()
     }
 
     private fun carregarFotos() {
@@ -410,7 +259,7 @@ class PatientViewerActivity : com.radioterapia.ai.BaseActivity() {
             rowSimSelector.visibility = View.GONE
             txtOrigem.visibility = View.GONE
             btnAbrirPdf.isEnabled = false
-            atualizarPainelSpeech()
+            atualizarAcoesResumo()
             return
         }
         if (simulacoes.size > 1) {
@@ -613,7 +462,7 @@ class PatientViewerActivity : com.radioterapia.ai.BaseActivity() {
      */
     private fun mostrarResumo(sim: TreatmentPhotoFetcher.Simulacao) {
         blocoAtual = BLOCO_RESUMO
-        atualizarPainelSpeech()
+        atualizarAcoesResumo()
         val painel = findViewById<View>(R.id.layoutPvResumo)
         viewPagerCarrossel.visibility = View.GONE
         imgVisorUnico.visibility = View.GONE
@@ -905,7 +754,7 @@ class PatientViewerActivity : com.radioterapia.ai.BaseActivity() {
     private fun aplicarCarrossel(fotos: List<TreatmentPhotoFetcher.FotoInfo>, rotulos: List<String>) {
         findViewById<View>(R.id.layoutPvResumo).visibility = View.GONE
         blocoAtual = BLOCO_CARROSSEL
-        atualizarPainelSpeech()
+        atualizarAcoesResumo()
         rotulosAtuais = rotulos
         mostrarCarrossel()
         viewPagerCarrossel.adapter = CarrosselAdapter(fotos, rotulos)

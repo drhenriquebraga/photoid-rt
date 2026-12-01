@@ -3,7 +3,7 @@ package com.radioterapia.ai.sync
 import com.radioterapia.ai.util.StorageLocal
 import java.text.Normalizer
 
-/** Identidade das pastas na raiz SMB compartilhada com o Microfone RT. */
+/** Resolução de identidade das pastas locais e SMB sem misturar homônimos. */
 internal object PastaPacienteSmb {
 
     private const val SEPARADOR = " - "
@@ -81,8 +81,8 @@ internal object PastaPacienteSmb {
             ?: Resultado.Ausente
     }
 
-    // O Microfone também remove marcas Unicode de nomes em NFD. O prontuário
-    // conserva sua pontuação e os zeros à esquerda nos dois apps.
+    // Nomes em NFD perdem apenas as marcas Unicode. O prontuário conserva
+    // sua pontuação e os zeros à esquerda para não confundir identidades.
     fun chaveNome(nome: String): String =
         StorageLocal.chaveNome(Normalizer.normalize(nome, Normalizer.Form.NFD).replace(MARCAS, ""))
 
