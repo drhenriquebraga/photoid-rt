@@ -487,6 +487,8 @@
     <string name="print_mode_folder_ok">PDF를 %1$s(으)로 복사했습니다</string>
     <string name="print_sent">프린터로 전송했습니다.</string>
     <string name="print_mode_pendrive">USB 메모리에 저장(OTG 케이블)</string>
+    <string name="print_mode_system">블루투스, Wi-Fi Direct 또는 USB 프린터</string>
+    <string name="print_system_failed">Android 인쇄를 열 수 없습니다: %1$s</string>
     <string name="pd_titulo">USB 메모리로 인쇄</string>
     <string name="pd_anim_desc">OTG 케이블로 USB 메모리에 연결된 태블릿</string>
     <string name="pd_sem_cabo">USB 메모리를 연결하십시오</string>

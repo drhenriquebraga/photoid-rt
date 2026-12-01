@@ -12,8 +12,8 @@ android {
         applicationId "com.radioterapia.ai"
         minSdk 24
         targetSdk 34
-        versionCode 41
-        versionName "4.7.6"
+        versionCode 42
+        versionName "4.8.0"
         testInstrumentationRunner 'com.radioterapia.ai.camera.CameraMiniaturasInstrumentation'
         vectorDrawables.useSupportLibrary = true
     }
@@ -131,6 +131,11 @@ dependencies {
     // Testes unitários (JVM, sem device) — ver app/src/test/
     testImplementation 'junit:junit:4.13.2'
     testImplementation 'org.json:json:20231013'
+    // Servidores REAIS para testar os destinos de sincronia (FTP, SFTP e
+    // WebDAV) no loopback, dentro do `gradlew check`. Moram num módulo Java
+    // à parte (ver servidores-teste/build.gradle). Só no teste: nada entra
+    // no APK.
+    testImplementation project(':servidores-teste')
 
     implementation 'androidx.core:core-ktx:1.12.0'
     implementation 'androidx.appcompat:appcompat:1.6.1'
@@ -189,17 +194,19 @@ dependencies {
         turno. Sem ele, "sincronizar depois" seria uma promessa que o Android
         quebra a primeira vez que mata o processo.
 
-        COMMONS-NET: FTP e FTPS. E a biblioteca de FTP em Java que nao precisa
-        de nada do lado do servidor, e servico antigo costuma ter so FTP.
+        COMMONS-NET: FTP (sem TLS; o FTPS nao esta implementado). E a
+        biblioteca de FTP em Java que nao precisa de nada do lado do servidor,
+        e servico antigo costuma ter so FTP.
 
         JSCH (fork mantido do mwiede): SFTP. O original parou em 2018 e nao
         negocia os algoritmos que servidor OpenSSH atual exige — conexao que
         falha com "Algorithm negotiation fail", que nao parece problema de
         biblioteca velha.
 
-        WEBDAV NAO TEM BIBLIOTECA: e HTTP com dois verbos a mais (PUT e MKCOL),
-        e o HttpURLConnection da plataforma faz os dois. Acrescentar dependencia
-        para isso seria peso sem retorno.
+        WEBDAV NAO TEM BIBLIOTECA: o PUT, o HEAD e o DELETE saem pelo
+        HttpURLConnection da plataforma, e o MKCOL, que ele recusa, sai num
+        socket proprio (ver DestinoWebDav.mkcol). Acrescentar dependencia para
+        um verbo seria peso sem retorno.
 
         SAF tambem nao tem: DocumentFile ja esta aqui.
     */

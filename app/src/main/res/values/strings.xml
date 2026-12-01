@@ -586,6 +586,8 @@ O paciente sai da lista de tratamento e permanece no histórico.</string>
     <string name="print_mode_folder_ok">PDF copiado para %1$s</string>
     <string name="print_sent">Enviado para a impressora.</string>
     <string name="print_mode_pendrive">Salvar em pen-drive (cabo OTG)</string>
+    <string name="print_mode_system">Impressora Bluetooth, Wi-Fi Direct ou USB</string>
+    <string name="print_system_failed">Não foi possível abrir a impressão do Android: %1$s</string>
     <string name="pd_titulo">Imprimir pelo pen-drive</string>
     <string name="pd_anim_desc">Tablet conectado a um pen-drive por cabo OTG</string>
     <string name="pd_sem_cabo">Conecte o pen-drive</string>

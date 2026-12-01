@@ -1,20 +1,35 @@
 package com.radioterapia.ai.sync.destino
 
-import android.util.Base64
 import com.radioterapia.ai.sync.DestinoSync
 import com.radioterapia.ai.sync.LogConexao
 import com.radioterapia.ai.sync.PerfilSync
+import java.io.EOFException
 import java.io.File
+import java.io.IOException
+import java.io.InputStream
 import java.net.HttpURLConnection
+import java.net.InetSocketAddress
+import java.net.Socket
+import java.net.SocketException
+import java.net.SocketTimeoutException
 import java.net.URL
+import java.net.UnknownHostException
+import java.security.cert.CertificateException
+import javax.net.ssl.HttpsURLConnection
+import javax.net.ssl.SSLHandshakeException
+import javax.net.ssl.SSLPeerUnverifiedException
+import javax.net.ssl.SSLSocket
+import kotlin.io.encoding.Base64
+import kotlin.io.encoding.ExperimentalEncodingApi
 
 /**
  * Destino WebDAV — NAS de prateleira, Nextcloud, IIS com WebDAV ligado.
  *
- * SEM BIBLIOTECA, de propósito. WebDAV é HTTP com dois verbos a mais: `PUT`
- * grava o arquivo e `MKCOL` cria a pasta. Tudo o que falta o
- * `HttpURLConnection` da plataforma já faz. Trazer uma biblioteca de WebDAV
- * custaria peso no APK e uma dependência a auditar, para não ganhar nada.
+ * SEM BIBLIOTECA, de propósito. WebDAV aqui é HTTP com um verbo a mais: `PUT`
+ * grava o arquivo, `HEAD` mede, `DELETE` tira o arquivo de prova do teste e
+ * `MKCOL` cria a pasta. Os três primeiros saem pelo `HttpURLConnection` da
+ * plataforma; o `MKCOL` não pode (ver [mkcol]) e sai num socket próprio, pelo
+ * mesmo TLS da plataforma.
  *
  * A MESMA INJEÇÃO DIRETA do SMB, pela mesma razão: tenta o `PUT` no caminho
  * final e só cria a cadeia de pastas se o servidor responder 404 ou 409. O 409
@@ -24,12 +39,18 @@ import java.net.URL
 class DestinoWebDav(
     private val perfil: PerfilSync,
     private val senha: String,
+    private val continuar: () -> Boolean = { true },
 ) : DestinoSync {
 
+    // GUARDA: kotlin.io.encoding, e não android.util.Base64 nem java.util.Base64.
+    // O java.util só existe a partir da API 26 (o app roda desde a 24), e o
+    // android.util devolve nulo no teste de unidade, o que mandava "Basic null"
+    // ao servidor de teste e escondia todo o resto atrás de um 401.
+    @OptIn(ExperimentalEncodingApi::class)
     private val autorizacao: String? by lazy {
         if (perfil.usuario.isBlank()) null
-        else "Basic " + Base64.encodeToString(
-            "${perfil.usuario.trim()}:$senha".toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
+        else "Basic " + Base64.Default.encode(
+            "${perfil.usuario.trim()}:$senha".toByteArray(Charsets.UTF_8))
     }
 
     /** Junta a URL base ao caminho, sem barra dupla e sem barra faltando. */
@@ -113,45 +134,118 @@ class DestinoWebDav(
         }
     }
 
-    /** `MKCOL` em cada nível. 405 significa "já existe", e aqui isso é sucesso. */
+    /**
+     * `MKCOL` em cada nível. 405 significa "já existe", e aqui isso é sucesso.
+     * Erro de transporte sobe: com a rede caída, seguir criando o resto só
+     * repetiria a mesma espera.
+     */
     private fun criarColecoes(caminho: String, log: LogConexao?) {
         var acumulado = ""
         for (parte in caminho.split('/', '\\').filter { it.isNotBlank() }) {
             acumulado = if (acumulado.isEmpty()) parte else "$acumulado/$parte"
-            val c = abrir(url(acumulado), "MKCOL")
-            try {
-                c.connect()
-                val cod = c.responseCode
-                if (cod in 200..299) log?.ok("WebDAV: criada '$acumulado'")
-                else if (cod != 405) log?.passo("WebDAV: MKCOL '$acumulado' devolveu $cod")
-            } catch (e: Exception) {
-                log?.excecao("WebDAV MKCOL '$acumulado'", e)
-            } finally {
-                try { c.disconnect() } catch (_: Exception) { }
-            }
+            val cod = mkcol(url(acumulado))
+            if (cod in 200..299) log?.ok("WebDAV: criada '$acumulado'")
+            else if (cod != 405) log?.passo("WebDAV: MKCOL '$acumulado' devolveu $cod")
         }
+    }
+
+    /**
+     * MKCOL por fora do HttpURLConnection.
+     *
+     * GUARDA: o HttpURLConnection, no Android e no Java, só aceita os verbos
+     * do HTTP básico (GET, POST, HEAD, OPTIONS, PUT, DELETE, TRACE e, no
+     * Android, PATCH). `requestMethod = "MKCOL"` lança ProtocolException antes
+     * de qualquer byte sair, e nenhuma pasta de paciente nova era criada: o
+     * teste de conexão passava numa pasta que já existia, e cada paciente novo
+     * ficava pendente para sempre. A requisição é uma linha e da resposta só
+     * interessa o código, então ela vai direto no socket.
+     *
+     * GUARDA: no HTTPS, a identificação do servidor ("HTTPS") é ligada antes do
+     * handshake. Sem ela o socket TLS aceita qualquer certificado válido,
+     * emitido para qualquer nome.
+     */
+    private fun mkcol(endereco: String): Int {
+        val u = URL(endereco)
+        val tls = u.protocol.equals("https", ignoreCase = true)
+        val porta = if (u.port > 0) u.port else u.defaultPort
+        val bruto = Socket()
+        try {
+            bruto.connect(InetSocketAddress(u.host, porta), 20_000)
+            bruto.soTimeout = 60_000
+            val canal: Socket = if (tls) {
+                (HttpsURLConnection.getDefaultSSLSocketFactory()
+                    .createSocket(bruto, u.host, porta, true) as SSLSocket).apply {
+                    sslParameters = sslParameters.apply { endpointIdentificationAlgorithm = "HTTPS" }
+                    startHandshake()
+                }
+            } else bruto
+            val hospedeiro = if (u.port > 0) "${u.host}:${u.port}" else u.host
+            val pedido = buildString {
+                append("MKCOL ").append(u.file.ifEmpty { "/" }).append(" HTTP/1.1\r\n")
+                append("Host: ").append(hospedeiro).append("\r\n")
+                autorizacao?.let { append("Authorization: ").append(it).append("\r\n") }
+                append("Content-Length: 0\r\n")
+                append("Connection: close\r\n\r\n")
+            }
+            canal.getOutputStream().apply {
+                write(pedido.toByteArray(Charsets.ISO_8859_1))
+                flush()
+            }
+            val status = lerLinha(canal.getInputStream())
+            return status.split(' ').getOrNull(1)?.toIntOrNull()
+                ?: throw IOException("resposta HTTP inválida ao MKCOL")
+        } finally {
+            try { bruto.close() } catch (_: Exception) { }
+        }
+    }
+
+    private fun lerLinha(entrada: InputStream): String {
+        val linha = StringBuilder()
+        while (linha.length < 8_192) {
+            val b = entrada.read()
+            if (b < 0) {
+                if (linha.isEmpty()) throw EOFException("servidor fechou sem responder ao MKCOL")
+                break
+            }
+            if (b == '\n'.code) break
+            if (b != '\r'.code) linha.append(b.toChar())
+        }
+        return linha.toString()
     }
 
     override fun enviar(local: File, caminhoRelativo: String, nomeRemoto: String,
                         log: LogConexao?): DestinoSync.Resultado {
-        return try {
-            val alvo = url(perfil.caminhoRemoto, caminhoRelativo, nomeRemoto)
-            var cod = put(alvo, local)
-            if (cod == 404 || cod == 409) {
-                criarColecoes(listOf(perfil.caminhoRemoto, caminhoRelativo)
-                    .filter { it.isNotBlank() }.joinToString("/"), log)
-                cod = put(alvo, local)
+        for (tentativa in 1..2) {
+            try {
+                val alvo = url(perfil.caminhoRemoto, caminhoRelativo, nomeRemoto)
+                var cod = put(alvo, local)
+                if (cod == 404 || cod == 409) {
+                    criarColecoes(listOf(perfil.caminhoRemoto, caminhoRelativo)
+                        .filter { it.isNotBlank() }.joinToString("/"), log)
+                    cod = put(alvo, local)
+                }
+                return when {
+                    cod in 200..299 -> DestinoSync.Resultado.OK
+                    cod == 401 || cod == 403 -> DestinoSync.Resultado.recusado("HTTP $cod — ${dica(cod)}")
+                    cod == 507 -> DestinoSync.Resultado.recusado("HTTP 507 — sem espaço no servidor")
+                    else -> DestinoSync.Resultado.falha("HTTP $cod")
+                }
+            } catch (e: Exception) {
+                log?.excecao("WebDAV", e)
+                val erro = "${e.javaClass.simpleName}: ${e.message ?: "sem mensagem"}"
+                // Certificado recusado não melhora sozinho: é configuração.
+                if (ehCertificado(e)) return DestinoSync.Resultado.recusado(
+                    "$erro — o certificado do servidor não confere com o endereço ou não é confiável")
+                val transporte = ehTransporte(e)
+                if (transporte && tentativa == 1 && continuar()) {
+                    log?.passo("WebDAV: reconexão única; arquivo reiniciado desde o byte zero")
+                    continue
+                }
+                return if (transporte) DestinoSync.Resultado(false, erro, conexaoInterrompida = true)
+                else DestinoSync.Resultado.falha(erro)
             }
-            when {
-                cod in 200..299 -> DestinoSync.Resultado.OK
-                cod == 401 || cod == 403 -> DestinoSync.Resultado.recusado("HTTP $cod — ${dica(cod)}")
-                cod == 507 -> DestinoSync.Resultado.recusado("HTTP 507 — sem espaço no servidor")
-                else -> DestinoSync.Resultado.falha("HTTP $cod")
-            }
-        } catch (e: Exception) {
-            log?.excecao("WebDAV", e)
-            DestinoSync.Resultado.falha("${e.javaClass.simpleName}: ${e.message ?: "sem mensagem"}")
         }
+        error("Tentativas WebDAV esgotadas")
     }
 
     override fun tamanhoRemoto(caminhoRelativo: String, nomeRemoto: String): Long = try {
@@ -164,6 +258,25 @@ class DestinoWebDav(
 
     override fun fechar() {
         // Sem sessão para encerrar: cada requisição HTTP abre e fecha a sua.
+    }
+
+    private fun causas(e: Throwable): List<Throwable> {
+        val lista = mutableListOf<Throwable>()
+        var atual: Throwable? = e
+        while (atual != null && lista.size < 16 && lista.none { it === atual }) {
+            lista.add(atual)
+            atual = atual.cause
+        }
+        return lista
+    }
+
+    private fun ehTransporte(e: Throwable): Boolean = causas(e).any {
+        it is SocketException || it is SocketTimeoutException || it is EOFException ||
+            it is UnknownHostException
+    }
+
+    private fun ehCertificado(e: Throwable): Boolean = !ehTransporte(e) && causas(e).any {
+        it is SSLPeerUnverifiedException || it is SSLHandshakeException || it is CertificateException
     }
 
     private fun dica(cod: Int): String = when (cod) {

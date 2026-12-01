@@ -48,7 +48,9 @@ The flow:
 3. **Fill in the simulation data** — physician, treatment unit, site, risks,
    observations, planned number of fractions.
 4. **Generate the positioning sheet** in PDF, with the Time-Out page.
-5. **Print it**, over the network or through the Android print service.
+5. **Print it** — to the network printer by IP; to a Bluetooth, Wi-Fi Direct or
+   USB printer through the Android print service; or to a USB drive or a print
+   folder.
 6. **Optionally, let the tablet deliver the files** to the service's own server.
    Off by default — see [Delivering the files](#delivering-the-files).
 
@@ -115,9 +117,14 @@ the model has to live on the device.
   and no telemetry, so the app does not know who is asking and the answer is the
   same for everyone. See [Updates](#updates).
 - Images leave the device only to somewhere the service chose: network printing,
-  a USB drive, a synchronization app it installed, or the built-in
-  synchronization it configured and enabled. Every destination is an address the
-  institution itself provides.
+  a printer reached through the Android print service, a USB drive, a
+  synchronization app it installed, or the built-in synchronization it
+  configured and enabled. Every destination is an address the institution itself
+  provides.
+- **Bluetooth and Wi-Fi Direct printing add no network code to the app.** The
+  sheet is handed to the Android print service; the system's built-in service or
+  the printer manufacturer's plugin finds the printer and speaks its protocol.
+  The app has no Bluetooth code of its own and asks for no Bluetooth permission.
 - **Where that address points is the institution's decision, and it has
   consequences.** Pointed at a server on its own network, nothing crosses a
   border. Pointed at a cloud service, the files come to be stored where that
@@ -147,6 +154,11 @@ answers to it.
 service configures — an SMB file server, WebDAV, FTP, SFTP, or a folder in a
 cloud app already installed on the tablet (through the Android document picker,
 so no credential of that cloud ever passes through this app).
+
+The FTP, SFTP and WebDAV adapters run in the test suite against real server
+implementations on the loopback (WebDAV over HTTP and HTTPS), including a
+server that drops the session and one that is down. The SMB adapter is tested
+with an injected transport.
 
 It is **off by default, and that is not a formality.** With the master switch
 off there is no background service, no connection attempt, and nothing leaves
@@ -341,7 +353,7 @@ install over an existing one.
 ## Before touching the code
 
 **Run `./gradlew check` before and after.** It runs the unit tests and lint
-together — 1,394 tests across the two variants (697 each), and lint with
+together — 1,654 tests across the two variants (827 each), and lint with
 `MissingTranslation` and `ExtraTranslation` as **errors**, so a missing or
 surplus translation fails the build. That is the safety net, not an obstacle.
 `assembleDebug` does **not** run lint; a green `assembleDebug` proves nothing
@@ -402,6 +414,7 @@ app/src/main/java/com/radioterapia/ai/
 ├── i18n/LocaleManager.kt           the twelve languages, and which one opens
 ├── patient/PatientCache.kt         patient records — key NAME | RECORD
 ├── pdf/PdfBuilder.kt               positioning sheet + Time-Out page
+├── print/                          network printer (IP) and the Android print service
 ├── protocolo/                      service-specific final pages
 ├── quality/PhotoQualityDetector.kt dark / bright / blurred
 ├── rubricario/                     signature register, in named team blocks
@@ -423,6 +436,10 @@ app/src/main/java/com/radioterapia/ai/
 ├── util/                           DateUtils, StorageLocal, stores
 └── wizard/WizardActivity.kt        first run
 ```
+
+`servidores-teste/` is a separate plain-Java module with the FTP, SFTP and
+WebDAV servers used by the destination tests. It is test-only: nothing in it
+goes into the APK.
 
 ## Known technical debt
 

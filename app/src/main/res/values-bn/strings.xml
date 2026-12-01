@@ -487,6 +487,8 @@
     <string name="print_mode_folder_ok">PDF %1$s-এ কপি হয়েছে</string>
     <string name="print_sent">প্রিন্টারে পাঠানো হয়েছে।</string>
     <string name="print_mode_pendrive">পেনড্রাইভে সেভ করুন (OTG কেবল)</string>
+    <string name="print_mode_system">ব্লুটুথ, Wi-Fi Direct বা USB প্রিন্টার</string>
+    <string name="print_system_failed">Android প্রিন্টিং খোলা যায়নি: %1$s</string>
     <string name="pd_titulo">পেনড্রাইভ থেকে প্রিন্ট</string>
     <string name="pd_anim_desc">OTG কেবল দিয়ে ট্যাবলেটে যুক্ত পেনড্রাইভ</string>
     <string name="pd_sem_cabo">পেনড্রাইভ যুক্ত করুন</string>

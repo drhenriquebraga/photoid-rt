@@ -487,6 +487,8 @@
     <string name="print_mode_folder_ok">تم نسخ ملف PDF إلى %1$s</string>
     <string name="print_sent">تم الإرسال إلى الطابعة.</string>
     <string name="print_mode_pendrive">الحفظ في ذاكرة USB (كابل OTG)</string>
+    <string name="print_mode_system">طابعة بلوتوث أو Wi-Fi Direct أو USB</string>
+    <string name="print_system_failed">تعذر فتح الطباعة في Android: %1$s</string>
     <string name="pd_titulo">الطباعة عبر ذاكرة USB</string>
     <string name="pd_anim_desc">جهاز لوحي متصل بذاكرة USB عبر كابل OTG</string>
     <string name="pd_sem_cabo">وصّل ذاكرة USB</string>

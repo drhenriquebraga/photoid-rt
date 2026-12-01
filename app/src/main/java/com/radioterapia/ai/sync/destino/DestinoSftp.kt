@@ -36,6 +36,7 @@ import java.util.Properties
 class DestinoSftp(
     private val perfil: PerfilSync,
     private val senha: String,
+    private val continuar: () -> Boolean = { true },
 ) : DestinoSync {
 
     private var sessao: Session? = null
@@ -66,44 +67,46 @@ class DestinoSftp(
         return c
     }
 
-    private fun caminho(vararg partes: String): String =
-        partes.filter { it.isNotBlank() }
-            .joinToString("/") { it.trim('/', '\\').replace('\\', '/') }
-
     /** `mkdir` em cada nível; "já existe" é sucesso. */
     private fun criarPastas(c: ChannelSftp, caminhoPasta: String, log: LogConexao?) {
-        if (caminhoPasta.isBlank()) return
-        var acumulado = ""
-        for (parte in caminhoPasta.split('/').filter { it.isNotBlank() }) {
-            acumulado = if (acumulado.isEmpty()) parte else "$acumulado/$parte"
+        for (nivel in CaminhoRemoto.niveis(caminhoPasta)) {
             try {
-                c.mkdir(acumulado)
-                log?.ok("SFTP: criada '$acumulado'")
+                c.mkdir(nivel)
+                log?.ok("SFTP: criada '$nivel'")
             } catch (e: SftpException) {
-                // SSH_FX_FAILURE (4) é o que o OpenSSH devolve para "já existe".
-                // Não há código dedicado a isso no protocolo até a versão 3, que
-                // é a que praticamente todo servidor fala — por isso a única
-                // saída é tratar o genérico como sucesso aqui.
-                if (e.id != ChannelSftp.SSH_FX_FAILURE) throw e
+                // GUARDA: "já existe" se confere pela própria pasta, e não pelo
+                // código do erro. O OpenSSH devolve SSH_FX_FAILURE (4), porque a
+                // versão 3 do protocolo não tem código para isso; outros
+                // servidores devolvem 11, o "já existe" das versões seguintes.
+                // Aceitar só o 4 fazia todo paciente novo falhar nesses
+                // servidores, logo depois de o teste de conexão passar.
+                if (!ehPasta(c, nivel)) throw e
             }
+        }
+    }
+
+    private fun ehPasta(c: ChannelSftp, caminho: String): Boolean =
+        try { c.stat(caminho).isDir } catch (_: SftpException) { false }
+
+    /** Grava; se a pasta não existe, cria a cadeia e grava de novo. */
+    private fun gravar(c: ChannelSftp, pasta: String, alvo: String, log: LogConexao?,
+                       abrirConteudo: () -> java.io.InputStream) {
+        try {
+            abrirConteudo().use { c.put(it, alvo) }
+        } catch (e: SftpException) {
+            if (e.id != ChannelSftp.SSH_FX_NO_SUCH_FILE) throw e
+            log?.passo("SFTP: caminho não existe, criando '$pasta'")
+            criarPastas(c, pasta, log)
+            abrirConteudo().use { c.put(it, alvo) }
         }
     }
 
     override fun testar(log: LogConexao): Boolean = try {
         val c = abrir(log)
-        val pasta = caminho(perfil.caminhoRemoto)
-        val nomeProva = ".photoid_teste_${System.currentTimeMillis()}.tmp"
-        val alvo = caminho(pasta, nomeProva)
+        val pasta = CaminhoRemoto.juntar(perfil.caminhoRemoto)
+        val alvo = CaminhoRemoto.juntar(pasta, ".photoid_teste_${System.currentTimeMillis()}.tmp")
         log.passo("SFTP: gravando arquivo de prova em '$alvo'")
-        try {
-            c.put(java.io.ByteArrayInputStream(ByteArray(0)), alvo)
-        } catch (e: SftpException) {
-            if (e.id == ChannelSftp.SSH_FX_NO_SUCH_FILE) {
-                log.passo("SFTP: caminho não existe, criando '$pasta'")
-                criarPastas(c, pasta, log)
-                c.put(java.io.ByteArrayInputStream(ByteArray(0)), alvo)
-            } else throw e
-        }
+        gravar(c, pasta, alvo, log) { java.io.ByteArrayInputStream(ByteArray(0)) }
         log.ok("SFTP: gravação confirmada")
         try { c.rm(alvo); log.ok("SFTP: arquivo de prova removido") }
         catch (_: Exception) {
@@ -113,44 +116,53 @@ class DestinoSftp(
     } catch (e: Exception) {
         log.excecao("SFTP", e)
         log.passo(dica(e))
+        fechar()
         false
     }
 
     override fun enviar(local: File, caminhoRelativo: String, nomeRemoto: String,
                         log: LogConexao?): DestinoSync.Resultado {
-        return try {
-            val c = abrir(log)
-            val pasta = caminho(perfil.caminhoRemoto, caminhoRelativo)
-            val alvo = caminho(pasta, nomeRemoto)
+        for (tentativa in 1..2) {
             try {
-                local.inputStream().use { c.put(it, alvo) }
-            } catch (e: SftpException) {
-                if (e.id == ChannelSftp.SSH_FX_NO_SUCH_FILE) {
-                    criarPastas(c, pasta, log)
-                    local.inputStream().use { c.put(it, alvo) }
-                } else throw e
+                val c = abrir(log)
+                val pasta = CaminhoRemoto.juntar(perfil.caminhoRemoto, caminhoRelativo)
+                gravar(c, pasta, CaminhoRemoto.juntar(pasta, nomeRemoto), log) { local.inputStream() }
+                return DestinoSync.Resultado.OK
+            } catch (e: Exception) {
+                log?.excecao("SFTP", e)
+                // "Auth fail" e "Algorithm negotiation fail" não melhoram
+                // sozinhos; permissão negada no servidor também não.
+                val permanente = when (e) {
+                    is JSchException -> e.message?.let {
+                        it.contains("Auth", ignoreCase = true) || it.contains("negotiation", ignoreCase = true)
+                    } == true
+                    is SftpException -> e.id == ChannelSftp.SSH_FX_PERMISSION_DENIED &&
+                        sessao?.isConnected == true
+                    else -> false
+                }
+                if (permanente) {
+                    fechar()
+                    return DestinoSync.Resultado.recusado("SFTP: ${e.message}")
+                }
+                // Qualquer outro erro de JSch é de sessão ou de conexão; um erro
+                // de SFTP com a sessão já caída também. Os dois pedem sessão nova.
+                val transporte = e is JSchException || sessao?.isConnected != true
+                if (transporte) fechar()
+                if (transporte && tentativa == 1 && continuar()) {
+                    log?.passo("SFTP: reconexão única; arquivo reiniciado desde o byte zero")
+                    continue
+                }
+                val erro = if (e is SftpException) "SFTP ${e.id}: ${e.message}" else
+                    "SFTP: ${e.message ?: e.javaClass.simpleName}"
+                return if (transporte) DestinoSync.Resultado(false, erro, conexaoInterrompida = true)
+                else DestinoSync.Resultado.falha(erro)
             }
-            DestinoSync.Resultado.OK
-        } catch (e: SftpException) {
-            log?.excecao("SFTP", e)
-            if (e.id == ChannelSftp.SSH_FX_PERMISSION_DENIED)
-                DestinoSync.Resultado.recusado("SFTP: permissão negada — ${e.message}")
-            else DestinoSync.Resultado.falha("SFTP ${e.id}: ${e.message}")
-        } catch (e: JSchException) {
-            log?.excecao("SFTP", e)
-            // "Auth fail" e "Algorithm negotiation fail" não melhoram sozinhos.
-            val permanente = e.message?.contains("Auth", ignoreCase = true) == true ||
-                    e.message?.contains("negotiation", ignoreCase = true) == true
-            if (permanente) DestinoSync.Resultado.recusado("SFTP: ${e.message}")
-            else DestinoSync.Resultado.falha("SFTP: ${e.message}")
-        } catch (e: Exception) {
-            log?.excecao("SFTP", e)
-            DestinoSync.Resultado.falha("${e.javaClass.simpleName}: ${e.message ?: "sem mensagem"}")
         }
+        error("Tentativas SFTP esgotadas")
     }
 
     override fun tamanhoRemoto(caminhoRelativo: String, nomeRemoto: String): Long = try {
-        abrir(null).lstat(caminho(perfil.caminhoRemoto, caminhoRelativo, nomeRemoto)).size
+        abrir(null).lstat(CaminhoRemoto.juntar(perfil.caminhoRemoto, caminhoRelativo, nomeRemoto)).size
     } catch (_: Exception) { -1L }
 
     override fun fechar() {
@@ -165,7 +177,8 @@ class DestinoSftp(
         e.message?.contains("negotiation", ignoreCase = true) == true ->
             "Servidor e app não têm algoritmo em comum. Copie o log e mostre à TI: " +
             "a lista negociada está nele."
-        e is java.net.ConnectException || e is java.net.SocketTimeoutException ->
+        e.cause is java.net.ConnectException || e.cause is java.net.SocketTimeoutException ||
+            e is java.net.ConnectException || e is java.net.SocketTimeoutException ->
             "Não houve resposta em ${perfil.host}:${perfil.portaEfetiva()}. SFTP costuma " +
             "ser a porta 22, e não a 21 do FTP."
         else -> "Sem tradução conhecida para este erro — copie o log inteiro."

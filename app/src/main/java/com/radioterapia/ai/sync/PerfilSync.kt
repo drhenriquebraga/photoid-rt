@@ -63,9 +63,10 @@ data class PerfilSync(
 
     // ---- destino, comum a todos
     /**
-     * Pasta remota onde a estrutura local é reproduzida. Sempre relativa ao
-     * share (SMB), à raiz do login (FTP/SFTP), à [urlBase] (WebDAV) ou à árvore
-     * escolhida (SAF).
+     * Pasta remota onde a estrutura local é reproduzida. Relativa ao share
+     * (SMB), à [urlBase] (WebDAV) ou à árvore escolhida (SAF). No FTP e no
+     * SFTP, começando por «/» é absoluta no servidor; sem barra, relativa à
+     * pasta inicial do login (ver [com.radioterapia.ai.sync.destino.CaminhoRemoto]).
      */
     val caminhoRemoto: String = "",
 

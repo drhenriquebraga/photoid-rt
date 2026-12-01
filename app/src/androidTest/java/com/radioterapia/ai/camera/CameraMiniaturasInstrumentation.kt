@@ -46,6 +46,9 @@ class CameraMiniaturasInstrumentation : Instrumentation() {
     private var fractionsFlow = false
     private var historyPerformanceFlow = false
     private var retiredMicrophoneFlow = false
+    private var remoteDestinationsFlow = false
+    private var androidPrintFlow = false
+    private var argumentos: Bundle? = null
 
     override fun onCreate(arguments: Bundle?) {
         super.onCreate(arguments)
@@ -59,11 +62,38 @@ class CameraMiniaturasInstrumentation : Instrumentation() {
         fractionsFlow = arguments?.getString("fractionsFlow") == "true"
         historyPerformanceFlow = arguments?.getString("historyPerformanceFlow") == "true"
         retiredMicrophoneFlow = arguments?.getString("retiredMicrophoneFlow") == "true"
+        remoteDestinationsFlow = arguments?.getString("remoteDestinationsFlow") == "true"
+        androidPrintFlow = arguments?.getString("androidPrintFlow") == "true"
+        argumentos = arguments
         start()
     }
 
     override fun onStart() {
         val result = Bundle().apply { putInt("sdk", Build.VERSION.SDK_INT) }
+        if (androidPrintFlow) {
+            val code = try {
+                result.putString("android_print_flow",
+                    com.radioterapia.ai.print.ImpressaoAndroidInstrumentation(this).run())
+                Activity.RESULT_OK
+            } catch (error: Throwable) {
+                result.putString("error", Log.getStackTraceString(error))
+                Activity.RESULT_CANCELED
+            }
+            finish(code, result)
+            return
+        }
+        if (remoteDestinationsFlow) {
+            val code = try {
+                result.putString("remote_destinations_flow",
+                    com.radioterapia.ai.sync.DestinosServidorRealInstrumentation(this).run(argumentos))
+                Activity.RESULT_OK
+            } catch (error: Throwable) {
+                result.putString("error", Log.getStackTraceString(error))
+                Activity.RESULT_CANCELED
+            }
+            finish(code, result)
+            return
+        }
         if (retiredMicrophoneFlow) {
             val code = try {
                 result.putString("retired_microphone_flow", RetiradaMicrofoneInstrumentation(this).run())

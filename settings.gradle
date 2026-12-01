@@ -16,3 +16,5 @@ dependencyResolutionManagement {
 
 rootProject.name = "RadioterapiaAi"
 include ':app'
+// Servidores FTP, SFTP e WebDAV reais, só para os testes de unidade do app.
+include ':servidores-teste'

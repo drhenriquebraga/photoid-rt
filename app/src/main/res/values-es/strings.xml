@@ -522,6 +522,8 @@ El paciente sale de la lista de tratamiento y permanece en el historial.</string
     <string name="print_mode_folder_ok">PDF copiado a %1$s</string>
     <string name="print_sent">Enviado a la impresora.</string>
     <string name="print_mode_pendrive">Guardar en memoria USB (cable OTG)</string>
+    <string name="print_mode_system">Impresora Bluetooth, Wi-Fi Direct o USB</string>
+    <string name="print_system_failed">No se pudo abrir la impresión de Android: %1$s</string>
     <string name="pd_titulo">Imprimir por memoria USB</string>
     <string name="pd_anim_desc">Tablet conectado a una memoria USB por cable OTG</string>
     <string name="pd_sem_cabo">Conecte la memoria USB</string>

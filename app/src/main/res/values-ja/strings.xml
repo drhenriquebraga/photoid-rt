@@ -487,6 +487,8 @@
     <string name="print_mode_folder_ok">PDFを %1$s にコピーしました</string>
     <string name="print_sent">プリンターへ送信しました。</string>
     <string name="print_mode_pendrive">USBメモリに保存（OTGケーブル）</string>
+    <string name="print_mode_system">Bluetooth・Wi-Fi Direct・USBプリンター</string>
+    <string name="print_system_failed">Androidの印刷を開けませんでした：%1$s</string>
     <string name="pd_titulo">USBメモリから印刷</string>
     <string name="pd_anim_desc">OTGケーブルでUSBメモリに接続したタブレット</string>
     <string name="pd_sem_cabo">USBメモリを接続してください</string>

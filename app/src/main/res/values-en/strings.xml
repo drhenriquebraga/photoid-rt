@@ -522,6 +522,8 @@ The patient leaves the treatment list and stays in history.</string>
     <string name="print_mode_folder_ok">PDF copied to %1$s</string>
     <string name="print_sent">Sent to the printer.</string>
     <string name="print_mode_pendrive">Save to USB drive (OTG cable)</string>
+    <string name="print_mode_system">Bluetooth, Wi-Fi Direct or USB printer</string>
+    <string name="print_system_failed">Could not open Android printing: %1$s</string>
     <string name="pd_titulo">Print from USB drive</string>
     <string name="pd_anim_desc">Tablet connected to a USB drive through an OTG cable</string>
     <string name="pd_sem_cabo">Connect the USB drive</string>

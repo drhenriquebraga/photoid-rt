@@ -487,6 +487,8 @@
     <string name="print_mode_folder_ok">PDF nach %1$s kopiert</string>
     <string name="print_sent">An den Drucker gesendet.</string>
     <string name="print_mode_pendrive">Auf USB-Stick speichern (OTG-Kabel)</string>
+    <string name="print_mode_system">Bluetooth-, Wi-Fi-Direct- oder USB-Drucker</string>
+    <string name="print_system_failed">Android-Druck konnte nicht geöffnet werden: %1$s</string>
     <string name="pd_titulo">Über USB-Stick drucken</string>
     <string name="pd_anim_desc">Tablet über OTG-Kabel mit einem USB-Stick verbunden</string>
     <string name="pd_sem_cabo">Schließen Sie den USB-Stick an</string>

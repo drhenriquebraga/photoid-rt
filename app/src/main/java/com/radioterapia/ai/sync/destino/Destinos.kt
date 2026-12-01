@@ -18,9 +18,9 @@ object Destinos {
               continuar: () -> Boolean = { true }): DestinoSync =
         when (perfil.tipo) {
             PerfilSync.Tipo.SMB -> DestinoSmb(perfil, senha, continuar)
-            PerfilSync.Tipo.WEBDAV -> DestinoWebDav(perfil, senha)
-            PerfilSync.Tipo.FTP -> DestinoFtp(perfil, senha)
-            PerfilSync.Tipo.SFTP -> DestinoSftp(perfil, senha)
+            PerfilSync.Tipo.WEBDAV -> DestinoWebDav(perfil, senha, continuar)
+            PerfilSync.Tipo.FTP -> DestinoFtp(perfil, senha, continuar)
+            PerfilSync.Tipo.SFTP -> DestinoSftp(perfil, senha, continuar)
             PerfilSync.Tipo.SAF -> DestinoSaf(context, perfil)
         }
 }

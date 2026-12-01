@@ -487,6 +487,8 @@
     <string name="print_mode_folder_ok">Skopiowano PDF do %1$s</string>
     <string name="print_sent">Wysłano do drukarki.</string>
     <string name="print_mode_pendrive">Zapisz na pendrive (kabel OTG)</string>
+    <string name="print_mode_system">Drukarka Bluetooth, Wi-Fi Direct lub USB</string>
+    <string name="print_system_failed">Nie udało się otworzyć drukowania Androida: %1$s</string>
     <string name="pd_titulo">Drukuj z pendrive\'a</string>
     <string name="pd_anim_desc">Tablet podłączony do pendrive\'a kablem OTG</string>
     <string name="pd_sem_cabo">Podłącz pendrive</string>

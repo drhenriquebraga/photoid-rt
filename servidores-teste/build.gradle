@@ -1,0 +1,35 @@
+/*
+    SERVIDORES REAIS PARA OS TESTES DOS DESTINOS DE SINCRONIA.
+
+    Modulo Java puro, fora do app, por uma razao de compilacao: o teste de
+    unidade do Android compila contra o android.jar, que nao tem
+    javax.management, e as classes do Tomcat herdam dele. Aqui o compilador ve
+    o JDK inteiro. O app enxerga so a API destas classes, feita de tipos
+    simples (porta, pasta, fechar).
+
+    So entra no classpath de TESTE do app. Nada daqui vai para o APK.
+*/
+plugins {
+    id 'java-library'
+}
+
+java {
+    sourceCompatibility = JavaVersion.VERSION_17
+    targetCompatibility = JavaVersion.VERSION_17
+}
+
+dependencies {
+    implementation 'org.apache.ftpserver:ftpserver-core:1.2.0'
+    implementation 'org.apache.sshd:sshd-core:2.14.0'
+    implementation 'org.apache.sshd:sshd-sftp:2.14.0'
+    implementation 'org.apache.tomcat.embed:tomcat-embed-core:10.1.34'
+}
+
+// Sobe os tres servidores para um teste manual ou no emulador:
+//   gradlew :servidores-teste:abrir --args="<raiz> <endereco-passivo-ftp>"
+tasks.register('abrir', JavaExec) {
+    group = 'verification'
+    description = 'Sobe FTP, SFTP e WebDAV de teste ate o arquivo PARAR aparecer na raiz.'
+    classpath = sourceSets.main.runtimeClasspath
+    mainClass = 'com.radioterapia.ai.servidores.ServidoresAbertos'
+}

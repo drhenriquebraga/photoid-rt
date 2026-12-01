@@ -36,7 +36,20 @@ import kotlinx.coroutines.withContext
  */
 abstract class BaseActivity : AppCompatActivity() {
 
+    /**
+     * O contexto que o Android entregou a esta Activity, antes da troca de
+     * idioma.
+     *
+     * GUARDA: o PrintManager sai DESTE contexto, e não da Activity. O contexto
+     * de idioma vem de createConfigurationContext, cujo contexto externo é ele
+     * mesmo; o PrintManager criado a partir dele não enxerga a Activity e
+     * recusa com "Can print only from an activity". O original tem a Activity
+     * como contexto externo, que é o que a impressão do Android exige.
+     */
+    private var contextoOriginal: Context? = null
+
     override fun attachBaseContext(newBase: Context) {
+        contextoOriginal = newBase
         super.attachBaseContext(LocaleManager.applyLocale(newBase))
     }
 
@@ -475,18 +488,6 @@ abstract class BaseActivity : AppCompatActivity() {
     }
 
     /**
-     * Seletor de MODO de impressão. O botão nunca fica apagado: o que
-     * varia é a disponibilidade de cada modo.
-     *
-     *  • Impressora da rede (IP): a rotina JetDirect/IPP já existente. Fica
-     *    esmaecida quando não responde, com o motivo escrito.
-     *  • Outra impressora (sistema): abre o serviço de impressão do Android, que
-     *    é quem enxerga USB (OTG), Bluetooth e Wi-Fi Direct através dos plugins
-     *    do fabricante — inclusive "Salvar como PDF".
-     *  • Copiar para pasta: leva o PDF para uma pasta simples, para pendrive ou
-     *    para a impressora ler direto.
-     */
-    /**
      * Deixa escolher QUAIS páginas imprimir e segue para o modo de impressão.
      *
      * A ficha completa pode ter Time-Out, várias páginas de fotos, rubricário e
@@ -542,16 +543,33 @@ abstract class BaseActivity : AppCompatActivity() {
     }
 
     /**
-     * @param nomeEntrega nome das cópias que saem para o pen-drive e para a
-     *   pasta de impressão (ver [nomeDeEntrega]); nulo, saem com o nome do
-     *   arquivo.
+     * Seletor de MODO de impressão, com quatro saídas:
+     *
+     *  • Impressora da rede (IP): JetDirect/IPP direto ao IP configurado
+     *    ([com.radioterapia.ai.print.PrinterClient]). Esmaece e para de responder ao toque quando a
+     *    impressora não atende ao teste de 3 s.
+     *  • Pen-drive (cabo OTG): grava o PDF num pen-drive espetado no tablet.
+     *  • Pasta de impressão: copia o PDF para uma pasta que a impressora ou
+     *    outro app lê.
+     *  • Impressora Bluetooth, Wi-Fi Direct ou USB: abre o serviço de impressão
+     *    do Android ([imprimirPeloAndroid]), onde o serviço padrão e os plugins
+     *    de fabricante mostram essas impressoras, além de "Salvar como PDF".
+     *
+     * GUARDA: a ordem das três primeiras é a de antes da quarta. Quem opera
+     * toca pela posição, e inserir uma opção no meio desloca o toque de quem já
+     * decorou a lista. Opção nova entra no fim.
+     *
+     * @param nomeEntrega nome das cópias que saem para o pen-drive, para a
+     *   pasta de impressão e para a fila do Android (ver [nomeDeEntrega]);
+     *   nulo, saem com o nome do arquivo.
      */
     protected fun escolherModoImpressao(pdf: java.io.File, nomeEntrega: String? = null) {
         val cfg = com.radioterapia.ai.AppConfig(this)
         val opcoes = arrayOf(
             getString(R.string.print_mode_ip),
             getString(R.string.print_mode_pendrive),
-            getString(R.string.print_mode_folder))
+            getString(R.string.print_mode_folder),
+            getString(R.string.print_mode_system))
         /*
             QUEM DECIDE O CLIQUE E O ADAPTER, NAO A VIEW DA LINHA.
 
@@ -593,6 +611,7 @@ abstract class BaseActivity : AppCompatActivity() {
                     0 -> imprimirPorIp(pdf, cfg)
                     1 -> abrirDialogoPenDrive(listOf(pdf), nomeEntrega = nomeEntrega)
                     2 -> copiarParaPastaImpressao(pdf, nomeEntrega)
+                    3 -> imprimirPeloAndroid(pdf, nomeEntrega)
                 }
             }
             .setNegativeButton(R.string.cancel, null)
@@ -768,11 +787,12 @@ abstract class BaseActivity : AppCompatActivity() {
     }
 
     /**
-     * Seletor de modo para o LOTE. Mesmas quatro opções da ficha avulsa, com
-     * uma diferença: para rede, serviço do Android e pasta, o lote é remontado
-     * num único PDF e vai como UM trabalho de impressão — as páginas físicas
-     * saem iguais e o operador não espera fila. Só no pen-drive a separação em
-     * pastas (individuais + agrupado) faz sentido, e lá os dois são gravados.
+     * Seletor de modo para o LOTE. Mesmas quatro opções da ficha avulsa, na
+     * mesma ordem, com uma diferença: para rede, pasta e serviço do Android, o
+     * lote é remontado num único PDF e vai como UM trabalho de impressão — as
+     * páginas físicas saem iguais e o operador não espera fila. Só no pen-drive
+     * a separação em pastas (individuais + agrupado) faz sentido, e lá os dois
+     * são gravados.
      */
     protected fun escolherModoImpressaoLote(
         pdfs: List<java.io.File>,
@@ -783,7 +803,8 @@ abstract class BaseActivity : AppCompatActivity() {
         val opcoes = arrayOf(
             getString(R.string.print_mode_ip),
             getString(R.string.print_mode_pendrive),
-            getString(R.string.print_mode_folder))
+            getString(R.string.print_mode_folder),
+            getString(R.string.print_mode_system))
         // GUARDA: o clique é decidido pelo adapter.isEnabled, como na ficha
         // avulsa. Esmaecer a View da linha (getChildAt) deixa a linha cinza e
         // ainda despachando o clique, e mandaria o lote a uma impressora que
@@ -812,12 +833,23 @@ abstract class BaseActivity : AppCompatActivity() {
                     // As fichas avulsas vão para a pasta com o nome de entrega,
                     // como no pen-drive: ali não há pasta de paciente em volta,
                     // e as iniciais sozinhas se repetem entre pacientes.
-                    else -> comLoteAgrupado(itens, pdfs,
+                    2 -> comLoteAgrupado(itens, pdfs,
                         agrupado = { unico -> copiarParaPastaImpressao(unico) },
                         avulsas = { fichas ->
                             copiarFichasParaPastaImpressao(fichas.map { f ->
                                 f to nomeDeEntrega(f, nomes.getOrNull(pdfs.indexOf(f)))
                             })
+                        })
+                    // Sem o PDF único, cada ficha vira um trabalho com o nome
+                    // do paciente: o Android abre um diálogo por ficha, e
+                    // nenhuma fica de fora sem o operador ver.
+                    3 -> comLoteAgrupado(itens, pdfs,
+                        agrupado = { unico -> imprimirPeloAndroid(unico) },
+                        avulsas = { fichas ->
+                            fichas.forEach { f ->
+                                imprimirPeloAndroid(f,
+                                    nomeDeEntrega(f, nomes.getOrNull(pdfs.indexOf(f))))
+                            }
                         })
                 }
             }
@@ -886,6 +918,35 @@ abstract class BaseActivity : AppCompatActivity() {
             return
         }
         avulsas(fichas)
+    }
+
+    /**
+     * Impressora Bluetooth, Wi-Fi Direct ou USB, pelo serviço de impressão do
+     * Android. O diálogo do sistema lista o que os serviços instalados
+     * enxergam: o serviço padrão (Wi-Fi Direct e impressoras Mopria) e os
+     * plugins de fabricante (Bluetooth e USB, conforme o modelo). Impressora
+     * que não aparece pede o plugin do fabricante, que o próprio diálogo
+     * oferece em "Adicionar impressora".
+     *
+     * Papel A4 de saída, porque a ficha é A4; o operador troca no diálogo.
+     */
+    protected fun imprimirPeloAndroid(pdf: java.io.File, nomeEntrega: String? = null) {
+        val nome = com.radioterapia.ai.print.AdaptadorImpressaoPdf.nomeDoTrabalho(nomeEntrega, pdf)
+        try {
+            // Do contexto original: ver [contextoOriginal].
+            val gerente = (contextoOriginal ?: this)
+                .getSystemService(android.content.Context.PRINT_SERVICE) as android.print.PrintManager
+            val paginas = com.radioterapia.ai.pdf.PdfPaginas.contar(pdf)
+            gerente.print(nome,
+                com.radioterapia.ai.print.AdaptadorImpressaoPdf(pdf, nome, paginas),
+                android.print.PrintAttributes.Builder()
+                    .setMediaSize(android.print.PrintAttributes.MediaSize.ISO_A4)
+                    .build())
+        } catch (e: Exception) {
+            Toast.makeText(this,
+                getString(R.string.print_system_failed, e.message ?: e.javaClass.simpleName),
+                Toast.LENGTH_LONG).show()
+        }
     }
 
     private fun imprimirPorIp(pdf: java.io.File, cfg: com.radioterapia.ai.AppConfig) {

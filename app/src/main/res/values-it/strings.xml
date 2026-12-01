@@ -487,6 +487,8 @@
     <string name="print_mode_folder_ok">PDF copiato in %1$s</string>
     <string name="print_sent">Inviato alla stampante.</string>
     <string name="print_mode_pendrive">Salva su chiavetta USB (cavo OTG)</string>
+    <string name="print_mode_system">Stampante Bluetooth, Wi-Fi Direct o USB</string>
+    <string name="print_system_failed">Non è stato possibile aprire la stampa di Android: %1$s</string>
     <string name="pd_titulo">Stampa da chiavetta USB</string>
     <string name="pd_anim_desc">Tablet collegato a una chiavetta USB con cavo OTG</string>
     <string name="pd_sem_cabo">Colleghi la chiavetta USB</string>
