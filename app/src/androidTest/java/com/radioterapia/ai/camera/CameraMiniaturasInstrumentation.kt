@@ -70,6 +70,18 @@ class CameraMiniaturasInstrumentation : Instrumentation() {
 
     override fun onStart() {
         val result = Bundle().apply { putInt("sdk", Build.VERSION.SDK_INT) }
+        if (argumentos?.getString("previaProtocoloFlow") == "true") {
+            val code = try {
+                result.putString("previa_protocolo_flow",
+                    com.radioterapia.ai.pdf.PreviaProtocoloInstrumentation(this).run(argumentos))
+                Activity.RESULT_OK
+            } catch (error: Throwable) {
+                result.putString("error", Log.getStackTraceString(error))
+                Activity.RESULT_CANCELED
+            }
+            finish(code, result)
+            return
+        }
         if (androidPrintFlow) {
             val code = try {
                 result.putString("android_print_flow",

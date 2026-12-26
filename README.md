@@ -54,6 +54,18 @@ The flow:
 6. **Optionally, let the tablet deliver the files** to the service's own server.
    Off by default — see [Delivering the files](#delivering-the-files).
 
+### Double-sided printing
+
+In the protocol editor, open the front and back preview under the final pages.
+Select an attachment to move it with its linked back page, insert a fixed blank
+page before it, or have it always start on the front of a sheet. The last option
+adds a blank page only when needed, even if the number of photos changes.
+
+The editor uses a sample sheet. To check a specific PDF, open the preview in
+the print menu. Blank pages added there apply to that print job only. The app
+keeps the original PDF intact. Use double-sided printing and keep blank pages
+enabled on the printer.
+
 ## What is ours, and what is not
 
 **The recognition models are not ours.** Text recognition and barcode reading are
@@ -353,7 +365,8 @@ install over an existing one.
 ## Before touching the code
 
 **Run `./gradlew check` before and after.** It runs the unit tests and lint
-together — 1,654 tests across the two variants (827 each), and lint with
+together — 1,676 tests across the two variants (838 each, including one
+opt-in SMB test per variant), and lint with
 `MissingTranslation` and `ExtraTranslation` as **errors**, so a missing or
 surplus translation fails the build. That is the safety net, not an obstacle.
 `assembleDebug` does **not** run lint; a green `assembleDebug` proves nothing

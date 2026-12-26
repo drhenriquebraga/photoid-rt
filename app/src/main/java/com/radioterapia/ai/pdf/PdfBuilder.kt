@@ -426,6 +426,38 @@ object PdfBuilder {
         }
     }
 
+    /** Exemplo sem cadastro ou fotos do acervo. Usa a abertura ainda em edição
+     * e a mesma paginação da ficha. Os anexos são lidos à parte pela prévia. */
+    @Synchronized
+    internal fun gerarAberturaPrevia(
+        context: Context, protocolo: ProtocoloStore.Protocolo, destino: File
+    ) {
+        val cfg = com.radioterapia.ai.AppConfig(context)
+        val cargos = cargosRubricario(cfg)
+        val painel = protocolo.modeloInicial.ajustavel
+        val item = ItemLote(
+            dados = DadosCabecalho(context.getString(R.string.prot_previa_amostra), "", "",
+                emptyList(), Date(), 1, cfg.nomeClinica),
+            fotos = emptyList(), landscape = cfg.pdfLandscape,
+            etiquetaLarguraMm = cfg.pdfEtiquetaLarguraMm, etiquetaAlturaMm = cfg.pdfEtiquetaAlturaMm,
+            margemImpressaoMm = cfg.pdfMargemMm,
+            timeOut = if (cfg.pdfIncluiTimeOut || painel) DadosTimeOut("", "", false, false) else null,
+            rubricario = if (cfg.rubricarioAtivo || painel)
+                RubricarioStore(context).porCargo(cargos.map { it.first }, protocolo.rubricarioId)
+                else emptyList(),
+            rubricarioRegistros = cargos.toMap(), rubricarioRetrato = cfg.rubricarioRetrato
+        )
+        val logo = LogoManager(context).obterBitmap()
+        val doc = PdfDocument()
+        try {
+            desenharSimulacao(doc, context, item, logo, protocolo.copy(paginas = emptyList()))
+            destino.outputStream().use { doc.writeTo(it) }
+        } finally {
+            doc.close()
+            logo?.recycle()
+        }
+    }
+
     /** Os painéis imprimem Time-out mesmo com a preferência legada desligada. */
     fun modeloExigeTimeOut(context: Context, protocoloId: String): Boolean =
         protocoloId.isNotBlank() && runCatching {
@@ -501,7 +533,8 @@ object PdfBuilder {
      */
     /** @return `true` se a ficha desta simulacao tem folha frente-e-verso. */
     private fun desenharSimulacao(
-        doc: PdfDocument, context: Context, item: ItemLote, logo: android.graphics.Bitmap?
+        doc: PdfDocument, context: Context, item: ItemLote, logo: android.graphics.Bitmap?,
+        aberturaPrevia: ProtocoloStore.Protocolo? = null
     ): Boolean {
         var comVerso = false
         configurarOrientacao(item.landscape)
@@ -516,9 +549,9 @@ object PdfBuilder {
         if (item.landscape) { margemExtraTopoPt = extra; margemExtraEsqPt = 0f }
         else { margemExtraEsqPt = extra; margemExtraTopoPt = 0f }
 
-        if (item.protocoloId.isNotBlank()) {
+        if (aberturaPrevia != null || item.protocoloId.isNotBlank()) {
             val store = ProtocoloStore(context)
-            val protocolo = runCatching { store.obter(item.protocoloId) }.getOrNull()
+            val protocolo = aberturaPrevia ?: runCatching { store.obter(item.protocoloId) }.getOrNull()
             if (protocolo != null && protocolo.modeloInicial != ModeloFichaInicial.PADRAO) {
                 val antes = doc.pages.size
                 val iniciaisComVerso = when (protocolo.modeloInicial) {
@@ -1431,7 +1464,8 @@ object PdfBuilder {
         prot: ProtocoloStore.Protocolo,
         paginas: List<ProtocoloStore.Pagina>
     ): Boolean = paginas.any {
-        store.arquivoPagina(prot, it) != null && store.arquivoVerso(prot, it) != null
+        store.arquivoPagina(prot, it) != null &&
+            (store.arquivoVerso(prot, it) != null || it.iniciarNaFrente || it.brancoAntes)
     }
 
     /**
@@ -1549,7 +1583,8 @@ object PdfBuilder {
      * Cabeçalho completo (folha de posicionamento): 3 colunas
      *   Esquerda: espaço pra colar a etiqueta física (caixa pontilhada)
      *   Centro:   dados do paciente (nome, nascimento, prontuário, IDs extras, data, nova sim.)
-     *   Direita:  logo + título "FOTOS DE POSICIONAMENTO"
+     *   Direita:  logo + título "Fotos de posicionamento", em duas linhas
+     *             alinhadas à direita (a tipografia do app não é caixa alta)
      */
     /** Dados da página TIME-OUT (rotina de procedimento seguro). */
     data class DadosTimeOut(

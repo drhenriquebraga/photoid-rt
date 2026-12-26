@@ -1,8 +1,8 @@
 package com.radioterapia.ai.pdf
 
 import android.graphics.Bitmap
-import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.RectF
 import android.graphics.pdf.PdfDocument
 import android.graphics.pdf.PdfRenderer
 import android.os.ParcelFileDescriptor
@@ -10,7 +10,7 @@ import java.io.File
 import java.io.FileOutputStream
 
 /**
- * Extrai um subconjunto de páginas de um PDF já gerado.
+ * Extrai páginas ou prepara uma cópia de impressão com páginas em branco.
  *
  * POR QUE EXISTE: a ficha completa pode ter Time-Out, várias páginas de fotos,
  * rubricário e — quando houver — as páginas do protocolo do serviço. Reimprimir
@@ -39,6 +39,7 @@ object PdfPaginas {
      */
     private const val DPI = 200f
     private const val PONTOS_POR_POLEGADA = 72f
+    private const val MAX_PIXELS_IMPRESSAO = 8_000_000L
 
     /** Quantas páginas o PDF tem. 0 quando não dá para abrir. */
     fun contar(pdf: File): Int {
@@ -64,60 +65,97 @@ object PdfPaginas {
      */
     fun extrair(pdf: File, paginas: List<Int>, destino: File): File? {
         if (paginas.isEmpty()) return null
-        var pfd: ParcelFileDescriptor? = null
-        var r: PdfRenderer? = null
-        val doc = PdfDocument()
+        return gerar(pdf, paginas, emptySet(), destino)
+    }
+
+    /**
+     * [antesDe] usa os números do original, a partir de 1, mesmo após inserir
+     * vários brancos. Sem alterações, devolve o próprio original, sem rasterizar.
+     * A cópia só é entregue depois de conferir a contagem do PDF gravado.
+     */
+    fun comBrancos(pdf: File, antesDe: Set<Int>, destino: File): File? {
+        if (antesDe.isEmpty()) return pdf.takeIf { contar(it) > 0 }
+        return gerar(pdf, null, antesDe, destino)
+    }
+
+    private fun gerar(pdf: File, paginas: List<Int>?, antesDe: Set<Int>, destino: File): File? {
+        val integral = paginas == null
+        var temporario: File? = null
         return try {
-            pfd = ParcelFileDescriptor.open(pdf, ParcelFileDescriptor.MODE_READ_ONLY)
-            r = PdfRenderer(pfd)
-            val total = r.pageCount
-            var gravadas = 0
-
-            for (n in paginas) {
-                val idx = n - 1
-                if (idx !in 0 until total) continue
-                val page = r.openPage(idx)
-                val larguraPt = page.width
-                val alturaPt = page.height
-                val escala = DPI / PONTOS_POR_POLEGADA
-                val bmpW = (larguraPt * escala).toInt().coerceAtLeast(1)
-                val bmpH = (alturaPt * escala).toInt().coerceAtLeast(1)
-
-                val bmp = try {
-                    Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888)
-                } catch (_: Throwable) {
-                    // Sem memória para esta página: fecha e segue para a
-                    // próxima em vez de derrubar a impressão inteira.
-                    page.close(); continue
+            if (pdf.canonicalFile == destino.canonicalFile) return null
+            val doc = PdfDocument()
+            val esperadas = try {
+                ParcelFileDescriptor.open(pdf, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
+                    PdfRenderer(pfd).use { leitor ->
+                        val intervalo = 1..leitor.pageCount
+                        if (antesDe.any { it !in intervalo }) return null
+                        val ordem: Iterable<Int> = paginas ?: intervalo
+                        for (numero in ordem) {
+                            if (numero !in intervalo) continue
+                            leitor.openPage(numero - 1).use { pagina ->
+                                if (numero in antesDe) {
+                                    // No verso, repetir o formato da frente da mesma folha.
+                                    val frente = doc.pages.lastOrNull()?.takeIf { doc.pages.size % 2 == 1 }
+                                    adicionar(doc, frente?.pageWidth ?: pagina.width,
+                                        frente?.pageHeight ?: pagina.height, null)
+                                }
+                                reproduzir(doc, pagina, integral)
+                            }
+                        }
+                        if (integral && doc.pages.size != leitor.pageCount + antesDe.size) return null
+                    }
                 }
-                // FUNDO BRANCO antes de renderizar. O bitmap nasce transparente,
-                // e o que o PdfRenderer não pinta ficaria preto ao virar página
-                // de PDF — a folha sairia com fundo escuro na impressora.
-                bmp.eraseColor(Color.WHITE)
-                page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_PRINT)
-                page.close()
-
-                val info = PdfDocument.PageInfo.Builder(
-                    larguraPt, alturaPt, doc.pages.size + 1).create()
-                val nova = doc.startPage(info)
-                nova.canvas.drawBitmap(
-                    bmp, null,
-                    android.graphics.RectF(0f, 0f, larguraPt.toFloat(), alturaPt.toFloat()),
-                    null)
-                doc.finishPage(nova)
-                bmp.recycle()
-                gravadas++
+                if (doc.pages.isEmpty()) return null
+                val saida = if (integral) File.createTempFile("impressao_", ".tmp",
+                    destino.absoluteFile.parentFile).also { temporario = it } else destino
+                FileOutputStream(saida).use { doc.writeTo(it) }
+                doc.pages.size
+            } finally {
+                doc.close()
             }
-
-            if (gravadas == 0) return null
-            FileOutputStream(destino).use { doc.writeTo(it) }
+            temporario?.let {
+                if (contar(it) != esperadas || !it.renameTo(destino)) return null
+                temporario = null
+            }
             destino
         } catch (_: Throwable) {
             null
         } finally {
-            try { doc.close() } catch (_: Exception) {}
-            try { r?.close() } catch (_: Exception) {}
-            try { pfd?.close() } catch (_: Exception) {}
+            try { temporario?.delete() } catch (_: SecurityException) {}
+        }
+    }
+
+    private fun reproduzir(doc: PdfDocument, pagina: PdfRenderer.Page, integral: Boolean) {
+        val escala = DPI / PONTOS_POR_POLEGADA
+        val largura = (pagina.width * escala).toInt().coerceAtLeast(1)
+        val altura = (pagina.height * escala).toInt().coerceAtLeast(1)
+        if (integral) require(largura.toLong() * altura <= MAX_PIXELS_IMPRESSAO)
+        val imagem = try {
+            Bitmap.createBitmap(largura, altura, Bitmap.Config.ARGB_8888)
+        } catch (erro: Throwable) {
+            // A extração avulsa tolera falha de alocação. Na montagem frente e
+            // verso, perder uma página trocaria a face de todas as seguintes.
+            if (integral) throw erro
+            return
+        }
+        try {
+            imagem.eraseColor(Color.WHITE)
+            pagina.render(imagem, null, null, PdfRenderer.Page.RENDER_MODE_FOR_PRINT)
+            adicionar(doc, pagina.width, pagina.height, imagem)
+        } finally {
+            imagem.recycle()
+        }
+    }
+
+    private fun adicionar(doc: PdfDocument, largura: Int, altura: Int, imagem: Bitmap?) {
+        val info = PdfDocument.PageInfo.Builder(largura, altura, doc.pages.size + 1).create()
+        val nova = doc.startPage(info)
+        try {
+            if (imagem != null) {
+                nova.canvas.drawBitmap(imagem, null, RectF(0f, 0f, largura.toFloat(), altura.toFloat()), null)
+            }
+        } finally {
+            doc.finishPage(nova)
         }
     }
 }

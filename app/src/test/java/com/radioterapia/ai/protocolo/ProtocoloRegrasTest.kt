@@ -201,6 +201,44 @@ class ProtocoloRegrasTest {
     }
 
     @Test
+    fun `opcoes de alinhamento so viajam na lista e no pacote quando ativadas para o anexo`() {
+        val antigo = ProtocoloStore.listaDeTexto(listaAntiga)[1]
+        assertTrue(antigo.paginas.none { it.iniciarNaFrente || it.brancoAntes })
+        val alterado = antigo.copy(paginas = antigo.paginas.mapIndexed { i, pg ->
+            pg.copy(iniciarNaFrente = i == 1, brancoAntes = i == 0)
+        })
+        val texto = ProtocoloStore.listaParaTexto(listOf(alterado))
+        assertEquals(alterado, ProtocoloStore.listaDeTexto(texto).single())
+        val pacote = ProtocoloStore.protocoloParaJson(alterado, rubricarioNome = "Clinica A")
+        val paginas = pacote.getJSONArray("paginas")
+        assertFalse(paginas.getJSONObject(0).has("iniciar_na_frente"))
+        assertTrue(paginas.getJSONObject(1).getBoolean("iniciar_na_frente"))
+        assertTrue(paginas.getJSONObject(0).getBoolean("branco_antes"))
+        assertFalse(paginas.getJSONObject(1).has("branco_antes"))
+        assertEquals(alterado, ProtocoloStore.deJson(JSONObject(pacote.toString())))
+        assertEquals(antigo.arquivosReferenciados(), alterado.arquivosReferenciados())
+        val desmarcada = alterado.paginas[1].copy(iniciarNaFrente = false)
+        assertFalse(ProtocoloStore.paginaParaJson(desmarcada).has("iniciar_na_frente"))
+        assertFalse(ProtocoloStore.paginaParaJson(alterado.paginas[0].copy(brancoAntes = false)).has("branco_antes"))
+    }
+
+    @Test
+    fun `preferencia acompanha o arquivo ao calibrar mover copiar e retirar verso`() {
+        val pg = Pagina("anexo.pdf", verso = "verso.pdf", iniciarNaFrente = true)
+        val p = Protocolo("p1", "Mama", false, paginas = listOf(Pagina("a.pdf", brancoAntes = true), pg))
+        val editada = pg.comPosicao(1, Posicao(etqXmm = 20f))
+            .comPosicaoNoVerso(0, Posicao(logoAtivo = true))
+        val paginas = ProtocoloStore.substituirPagina(p.paginas, editada)
+        val copia = p.copy(id = "p2", nome = "Mama (1)", paginas = ProtocoloStore.moverItem(paginas, 1, -1))
+        val relido = ProtocoloStore.deJson(ProtocoloStore.protocoloParaJson(copia))!!
+        assertEquals(listOf("anexo.pdf" to true, "a.pdf" to false),
+            relido.paginas.map { it.arquivo to it.iniciarNaFrente })
+        assertEquals(listOf(false, true), relido.paginas.map { it.brancoAntes })
+        assertEquals(editada, relido.paginas.first())
+        assertTrue(relido.paginas.first().semVerso().iniciarNaFrente)
+    }
+
+    @Test
     fun `abertura propria e anexos viajam com suas calibracoes separadas`() {
         val inicial = Pagina("capa.pdf", verso = "capa-verso.pdf", nome = "Capa")
             .comPosicao(1, Posicao(etqXmm = 35f))

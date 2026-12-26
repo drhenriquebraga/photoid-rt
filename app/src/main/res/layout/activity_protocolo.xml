@@ -207,6 +207,17 @@
             android:textSize="12sp"
             android:layout_marginBottom="8dp" />
 
+        <Button
+            android:id="@+id/btnProtPrevia"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:minHeight="48dp"
+            android:layout_marginBottom="8dp"
+            android:text="@string/prot_previa"
+            android:textAllCaps="false"
+            android:textColor="@color/text_primary"
+            android:backgroundTint="@color/brand_primary_dark" />
+
         <!-- Uma linha por página, montada em código. -->
         <LinearLayout
             android:id="@+id/listaProtPaginas"

@@ -564,6 +564,10 @@ abstract class BaseActivity : AppCompatActivity() {
      *   nulo, saem com o nome do arquivo.
      */
     protected fun escolherModoImpressao(pdf: java.io.File, nomeEntrega: String? = null) {
+        mostrarDestinos(pdf, nomeEntrega, copiaAjustada = false)
+    }
+
+    private fun mostrarDestinos(pdf: java.io.File, nomeEntrega: String?, copiaAjustada: Boolean) {
         val cfg = com.radioterapia.ai.AppConfig(this)
         val opcoes = arrayOf(
             getString(R.string.print_mode_ip),
@@ -604,18 +608,35 @@ abstract class BaseActivity : AppCompatActivity() {
             }
         }
 
-        val dlg = AlertDialog.Builder(this)
+        var encaminhado = false
+        val seletor = AlertDialog.Builder(this)
             .setTitle(R.string.print_mode_title)
             .setAdapter(adaptador) { _, i ->
+                encaminhado = true
                 when (i) {
-                    0 -> imprimirPorIp(pdf, cfg)
+                    0 -> imprimirPorIp(pdf, cfg, copiaAjustada)
                     1 -> abrirDialogoPenDrive(listOf(pdf), nomeEntrega = nomeEntrega)
                     2 -> copiarParaPastaImpressao(pdf, nomeEntrega)
                     3 -> imprimirPeloAndroid(pdf, nomeEntrega)
                 }
             }
             .setNegativeButton(R.string.cancel, null)
-            .create()
+        // A prévia é opcional. Uma cópia ajustada não deve ser rasterizada novamente.
+        if (!copiaAjustada) {
+            seletor.setNeutralButton(R.string.prot_previa) { _, _ ->
+                com.radioterapia.ai.protocolo.PreviaFrenteVerso.impressao(this, pdf) { copia ->
+                    mostrarDestinos(copia, nomeEntrega, copia != pdf)
+                }
+            }
+        } else {
+            seletor.setOnDismissListener {
+                if (!encaminhado) {
+                    pdf.delete()
+                    pdf.parentFile?.delete()
+                }
+            }
+        }
+        val dlg = seletor.create()
         dlg.show()
 
         if (cfg.temImpressora()) {
@@ -949,9 +970,10 @@ abstract class BaseActivity : AppCompatActivity() {
         }
     }
 
-    private fun imprimirPorIp(pdf: java.io.File, cfg: com.radioterapia.ai.AppConfig) {
+    private fun imprimirPorIp(pdf: java.io.File, cfg: com.radioterapia.ai.AppConfig,
+                              copiaAjustada: Boolean = false) {
         CoroutineScope(Dispatchers.Main).launch {
-            val res = withContext(Dispatchers.IO) { enviarPorIp(pdf, cfg) }
+            val res = withContext(Dispatchers.IO) { enviarPorIp(pdf, cfg, copiaAjustada) }
             android.widget.Toast.makeText(this@BaseActivity,
                 if (res?.sucesso == true) getString(R.string.print_sent)
                 else (res?.mensagem ?: getString(R.string.printer_offline)),
@@ -987,14 +1009,16 @@ abstract class BaseActivity : AppCompatActivity() {
     }
 
     /** Manda um PDF à impressora de rede. Bloqueia: chamar em Dispatchers.IO. */
-    private fun enviarPorIp(pdf: java.io.File, cfg: com.radioterapia.ai.AppConfig) = try {
+    private fun enviarPorIp(pdf: java.io.File, cfg: com.radioterapia.ai.AppConfig,
+                            copiaAjustada: Boolean = false) = try {
         // FICHA COM VERSO MANDA NO MODO. Se o protocolo trouxe uma
         // folha frente-e-verso, imprimir em simplex separaria as duas
         // faces em folhas diferentes — e o impresso que a clinica
         // desenhou para ser virado deixaria de funcionar. Nos demais
         // casos vale a configuracao da impressora, como sempre.
         val modo =
-            if (com.radioterapia.ai.pdf.PdfBuilder.temFrenteVerso(pdf, this@BaseActivity)) "long"
+            if (com.radioterapia.ai.pdf.PdfBuilder.temFrenteVerso(pdf, this@BaseActivity) ||
+                (copiaAjustada && cfg.printerDuplexMode == "simplex")) "long"
             else cfg.printerDuplexMode
         com.radioterapia.ai.print.PrinterClient(cfg.impressoraIp)
             .imprimirPdf(pdf, modo)
