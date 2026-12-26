@@ -118,38 +118,20 @@ object ProtocoloRenderer {
             val verso = store.arquivoVerso(protocolo, pag)
             if (exigirTodos && pag.verso.isNotBlank() && verso == null) pdfInvalido()
 
-            /*
-                PAREAMENTO DA FOLHA, quando há verso, do SEGUNDO impresso do
-                protocolo em diante.
+            // A quantidade de fotos e de páginas dos arquivos anteriores varia por ficha.
+            val brancaAntes = precisaFolhaEmBranco(
+                doc.pages.size + 1, verso != null,
+                inicioDaCauda = !inicial && !exigirTodos && desenhadas == 0,
+                iniciarNaFrente = !inicial && pag.iniciarNaFrente,
+                brancoAntes = !inicial && pag.brancoAntes)
 
-                A impressora em frente-e-verso junta as páginas aos pares: 1 com
-                2, 3 com 4. Para a frente e o verso caírem na MESMA folha, a
-                frente precisa estar em posição ímpar; em posição par, ela
-                recebe uma folha em branco antes. Uma folha gasta é mais barata
-                que um impresso clínico montado errado.
-
-                O PRIMEIRO impresso começa logo depois da ficha, sem página em
-                branco entre a ficha e o protocolo — no verso da última página
-                da ficha quando ela tem número ímpar de páginas, o que varia
-                com o número de fotos do paciente. Se esse impresso tem verso,
-                frente e verso dele ficam então em folhas consecutivas, e o
-                verso abre a folha seguinte — sem etiqueta, salvo se o serviço
-                a ligou na calibração do verso.
-             */
-            if (precisaFolhaEmBranco(doc.pages.size + 1, verso != null,
-                    inicioDaCauda = !inicial && !exigirTodos && desenhadas == 0)) {
-                val brancas = paginaEmBranco(doc, arq)
-                if (exigirTodos && brancas == 0) pdfInvalido()
-                desenhadas += brancas
-            }
-
-            fun emitir(arquivo: File, posicao: (Int) -> ProtocoloStore.Posicao): Int =
+            fun emitir(arquivo: File, posicao: (Int) -> ProtocoloStore.Posicao, branca: Boolean = false): Int =
                 try {
-                    desenharArquivo(doc, arquivo, posicao, logo, desenharEtiqueta, rodape, inicial, exigirTodos)
+                    desenharArquivo(doc, arquivo, posicao, logo, desenharEtiqueta, rodape, inicial, exigirTodos, branca)
                 } catch (falha: IOException) {
                     throw IOException(context.getString(R.string.pdf_open_error), falha)
                 }
-            desenhadas += emitir(arq, pag::posicaoDa)
+            desenhadas += emitir(arq, pag::posicaoDa, brancaAntes)
 
             if (verso != null) {
                 // O verso só leva etiqueta e logotipo quando o serviço os ligou
@@ -161,50 +143,37 @@ object ProtocoloRenderer {
     }
 
     /**
-     * A frente de uma folha com verso precisa de uma página em branco antes?
+     * Na impressão frente e verso, [proximaPosicao] (base 1) par cai no verso.
+     * [iniciarNaFrente] reserva esse espaço até para o primeiro anexo ou um PDF
+     * sem verso associado. Se já vai começar em posição ímpar, nada a inserir.
      *
-     * Sim quando ela cairia em posição PAR, que a impressora em frente-e-verso
-     * põe no verso da folha anterior. [proximaPosicao] é a posição (base 1) que
-     * a próxima página teria no documento.
-     *
-     * Nunca para página SÓ DE FRENTE, que pode começar no verso da página
-     * anterior e economiza uma folha, nem para o primeiro impresso do
-     * protocolo ([inicioDaCauda]), que começa logo depois da ficha, sem página
-     * em branco entre as duas (ver [desenhar]).
+     * Por padrão só há pareamento automático para impressos com verso, exceto
+     * no [inicioDaCauda], em que o primeiro anexo segue logo depois da ficha.
+     * [brancoAntes] força exatamente uma página, inclusive se o anexo já
+     * começaria na frente ou se o pareamento já reservava o verso.
      */
     internal fun precisaFolhaEmBranco(
-        proximaPosicao: Int, temVerso: Boolean, inicioDaCauda: Boolean = false
-    ): Boolean = temVerso && !inicioDaCauda && proximaPosicao % 2 == 0
+        proximaPosicao: Int,
+        temVerso: Boolean,
+        inicioDaCauda: Boolean = false,
+        iniciarNaFrente: Boolean = false,
+        brancoAntes: Boolean = false
+    ): Boolean = brancoAntes || (proximaPosicao % 2 == 0 && (iniciarNaFrente || (temVerso && !inicioDaCauda)))
 
     /**
-     * Folha em branco, do tamanho da página que vem a seguir.
-     *
-     * Existe só para acertar o pareamento do frente-e-verso (ver [desenhar]).
-     * Sai limpa: sem rodapé, porque ela não é uma página do documento do ponto
-     * de vista de quem lê — é um efeito da impressão. Mas conta na numeração
-     * das páginas seguintes, que é a ordem física que sai da impressora.
+     * A página em branco segue o tamanho da outra face da mesma folha:
+     * a página anterior no verso, a próxima na frente. Conta na numeração
+     * física e sai sem etiqueta, logo ou rodapé.
      */
-    private fun paginaEmBranco(doc: PdfDocument, modelo: File): Int = try {
-        var pfd: ParcelFileDescriptor? = null
-        var r: PdfRenderer? = null
+    private fun paginaEmBranco(doc: PdfDocument, largura: Int, altura: Int) {
+        val frente = doc.pages.lastOrNull()?.takeIf { doc.pages.size % 2 == 1 }
+        val nova = doc.startPage(PdfDocument.PageInfo.Builder(
+            frente?.pageWidth ?: largura, frente?.pageHeight ?: altura, doc.pages.size + 1).create())
         try {
-            pfd = ParcelFileDescriptor.open(modelo, ParcelFileDescriptor.MODE_READ_ONLY)
-            r = PdfRenderer(pfd)
-            val p0 = r.openPage(0)
-            val w = p0.width; val h = p0.height
-            p0.close()
-            val nova = doc.startPage(
-                PdfDocument.PageInfo.Builder(w, h, doc.pages.size + 1).create())
             nova.canvas.drawColor(Color.WHITE)
-            doc.finishPage(nova)
-            1
         } finally {
-            try { r?.close() } catch (_: Exception) {}
-            try { pfd?.close() } catch (_: Exception) {}
+            doc.finishPage(nova)
         }
-    } catch (_: Exception) {
-        // Sem a folha em branco o pareamento fica errado, mas a ficha sai.
-        0
     }
 
     /**
@@ -222,11 +191,12 @@ object ProtocoloRenderer {
         desenharEtiqueta: (Canvas, RectF) -> Unit,
         rodape: (Canvas, Int, Int, Int) -> Unit,
         inicial: Boolean,
-        exigirTodos: Boolean
+        exigirTodos: Boolean,
+        brancaAntes: Boolean
     ): Int {
         var pfd: ParcelFileDescriptor? = null
         var r: PdfRenderer? = null
-        var n = 0
+        val paginasAntes = doc.pages.size
         try {
             pfd = ParcelFileDescriptor.open(arq, ParcelFileDescriptor.MODE_READ_ONLY)
             r = PdfRenderer(pfd)
@@ -256,6 +226,9 @@ object ProtocoloRenderer {
                         page.close()
                     }
 
+                    // Só insere o branco quando a primeira página já foi lida e
+                    // renderizada. PDF ilegível não deixa um branco órfão.
+                    if (brancaAntes && doc.pages.size == paginasAntes) paginaEmBranco(doc, wPt, hPt)
                     val numero = doc.pages.size + 1
                     val nova = doc.startPage(PdfDocument.PageInfo.Builder(wPt, hPt, numero).create())
                     try {
@@ -272,7 +245,6 @@ object ProtocoloRenderer {
                     } finally {
                         doc.finishPage(nova)
                     }
-                    n++
                 } finally {
                     bitmap?.recycle()
                 }
@@ -285,7 +257,7 @@ object ProtocoloRenderer {
             try { r?.close() } catch (_: Exception) {}
             try { pfd?.close() } catch (_: Exception) {}
         }
-        return n
+        return doc.pages.size - paginasAntes
     }
 
     private fun escalaRaster(wPt: Int, hPt: Int, inicial: Boolean): Float {

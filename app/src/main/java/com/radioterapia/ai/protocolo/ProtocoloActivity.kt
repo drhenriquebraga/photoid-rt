@@ -123,6 +123,21 @@ class ProtocoloActivity : BaseActivity() {
         findViewById<Button>(R.id.btnProtAddPagina).setOnClickListener {
             abrirSeletorPdf(escolherPdf)
         }
+        findViewById<Button>(R.id.btnProtPrevia).setOnClickListener {
+            val original = atual
+            PreviaFrenteVerso.protocolo(this, original) { novas ->
+                if (novas == original.paginas) true
+                else if (atual.paginas != original.paginas ||
+                    store.obter(original.id)?.paginas != original.paginas ||
+                    !gravarPaginas(false) { novas }) {
+                    avisarFalhaAoGravar()
+                    false
+                } else {
+                    desenharPaginas()
+                    true
+                }
+            }
+        }
         findViewById<Button>(R.id.btnProtAddPaginaInicial).setOnClickListener {
             abrirSeletorPdf(escolherPdfInicial)
         }
@@ -750,6 +765,13 @@ class ProtocoloActivity : BaseActivity() {
                 text = resumo
                 setTextColor(cor(R.color.text_primary))
                 textSize = 14f
+            })
+        }
+        if (!inicial && (pag.iniciarNaFrente || pag.brancoAntes)) {
+            col.addView(TextView(this).apply {
+                setText(if (pag.brancoAntes) R.string.prot_previa_branca else R.string.prot_previa_frente)
+                setTextColor(cor(R.color.brand_primary))
+                textSize = 12f
             })
         }
         return col

@@ -146,8 +146,8 @@ class ProtocoloStore(private val context: Context) {
          * O VERSO SAI SEM ETIQUETA E SEM LOGOTIPO até o serviço ligá-los na
          * calibração dele ([versoBase]). Eles já estão na frente do impresso,
          * que sai na mesma folha, e repetir por padrão sujaria um impresso que
-         * a clínica desenhou com o espaço contado. A exceção é o primeiro
-         * impresso do protocolo, que começa logo depois da ficha e pode ter o
+         * a clínica desenhou com o espaço contado. Por padrão, o primeiro
+         * impresso do protocolo começa logo depois da ficha e pode ter o
          * verso abrindo a folha seguinte (ver ProtocoloRenderer.desenhar): é
          * para esse verso que a calibração existe.
          */
@@ -174,7 +174,11 @@ class ProtocoloStore(private val context: Context) {
          * existir quando alguém mexe na calibração do verso.
          */
         val versoBase: Posicao? = null,
-        val versoAjustes: List<AjustePagina> = emptyList()
+        val versoAjustes: List<AjustePagina> = emptyList(),
+        /** Nos anexos, reserva o verso anterior se preciso para abrir em página ímpar. */
+        val iniciarNaFrente: Boolean = false,
+        /** Insere uma página em branco antes do anexo, mesmo quando ele já abriria na frente. */
+        val brancoAntes: Boolean = false
     ) {
         /** A posição da página 0, que é também a herdada pelas demais. */
         val posicaoBase: Posicao
@@ -422,12 +426,13 @@ class ProtocoloStore(private val context: Context) {
          * Páginas que o protocolo acrescenta à ficha: as de cada PDF da frente
          * mais as do verso, que também são impressas.
          *
-         * A folha em branco que a impressão frente-e-verso intercala NÃO entra:
-         * ela depende do paciente, não do protocolo. Arquivo ilegível conta 0.
+         * O branco fixo entra na contagem se o anexo existir. O automático
+         * depende da ficha do paciente e só é contado ao paginar.
          */
         fun totalPaginas(paginas: List<Pagina>, contar: (String) -> Int): Int =
             paginas.sumOf { pg ->
-                contar(pg.arquivo).coerceAtLeast(0) +
+                val frente = contar(pg.arquivo).coerceAtLeast(0)
+                frente + (if (frente > 0 && pg.brancoAntes) 1 else 0) +
                     (if (pg.verso.isNotBlank()) contar(pg.verso).coerceAtLeast(0) else 0)
             }
 
@@ -616,7 +621,7 @@ class ProtocoloStore(private val context: Context) {
         /**
          * Uma página em JSON — a mesma para o `lista.json` e para o pacote.
          *
-         * `nome`, `pp`, `rd` e `vp` só são escritos quando têm conteúdo.
+         * `nome`, `pp`, `rd`, `vp` e as opções de alinhamento só são escritos fora do padrão.
          * Protocolo que ninguém tocou continua gerando exatamente os mesmos
          * bytes, o que mantém estável qualquer comparação feita sobre o arquivo.
          *
@@ -629,6 +634,8 @@ class ProtocoloStore(private val context: Context) {
             put("verso", pg.verso)
             escreverPosicao(this, pg.posicaoBase)
             if (pg.nome.isNotEmpty()) put("nome", pg.nome)
+            if (pg.iniciarNaFrente) put("iniciar_na_frente", true)
+            if (pg.brancoAntes) put("branco_antes", true)
             if (pg.ajustes.isNotEmpty()) put("pp", ajustesParaJson(pg.ajustes, pg.rodapeAtivo))
             pg.versoBase?.let { vb ->
                 put("vp", JSONObject().apply {
@@ -751,7 +758,9 @@ class ProtocoloStore(private val context: Context) {
                         ajustes = lerAjustes(po.optJSONArray("pp"), base),
                         rodapeAtivo = base.rodapeAtivo,
                         versoBase = versoBase,
-                        versoAjustes = versoAjustes)
+                        versoAjustes = versoAjustes,
+                        iniciarNaFrente = po.optBoolean("iniciar_na_frente", false),
+                        brancoAntes = po.optBoolean("branco_antes", false))
                 }
             }
         }
