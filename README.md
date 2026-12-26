@@ -1,8 +1,6 @@
-<p align="center">
-  <img src="img/banner.png" alt="PhotoID RT — positioning photo documentation for radiation therapy" width="100%">
-</p>
-
 # PhotoID RT
+
+PhotoID RT organizes radiotherapy setup photos on Android tablets and creates a PDF positioning sheet with a Time-Out page.
 
 > **Support tool. Not validated for clinical use.**
 > This is not a medical device. It does not diagnose, does not measure, does not
@@ -11,15 +9,11 @@
 > confirmation. The printed sheet is a document belonging to the team that
 > issued it. See [NOTICE](NOTICE).
 
-Part of the **[Radioterapia.AI](https://radioterapia.ai)** **mobile** ecosystem.
-Positioning photo documentation for radiation therapy, on Android tablets used
-inside the simulation room and at the treatment unit.
+<p align="center">
+  <img src="img/banner.png" alt="PhotoID RT — positioning photo documentation for radiation therapy" width="100%">
+</p>
 
-The ecosystem is kept in three deliberately separate layers: **mobile**, the
-tablet apps used at the machine — this one; **local**, the tools that run on a
-Windows workstation; and **web**, the AI-first agents and the hub. They share a
-name and a clinical posture, not a codebase: nothing here depends on the other
-two, and nothing here talks to them.
+The team can review the simulation photos on the tablet at the treatment unit. The app runs independently of the web and desktop tools.
 
 ---
 
